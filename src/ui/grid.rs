@@ -437,56 +437,75 @@ impl App {
     /// it), or the conditions leave nothing (what they are, and a way out).
     fn empty_state(&mut self, ui: &mut Ui) {
         let empty_library = self.lib.is_some() && self.with_sidebar_stats(|s| s.total == 0);
+        let t = tokens();
         ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.25);
-            if self.view == View::Trash {
-                ui.label(RichText::new(t!("垃圾桶是空的")).size(16.0).weak());
-            } else if empty_library {
-                ui.label(RichText::new(t!("資源庫還是空的")).size(18.0).strong());
-                ui.add_space(14.0);
-                let size = [168.0, 38.0];
-                ui.horizontal_wrapped(|ui| {
-                    let w = size[0] * 3.0 + ui.spacing().item_spacing.x * 2.0;
-                    if ui.available_width() > w {
-                        ui.add_space((ui.available_width() - w) / 2.0);
-                    }
-                    if ui.add_sized(size, egui::Button::new(t!("📄 匯入檔案…"))).clicked() {
-                        self.act(Action::ImportFiles);
-                    }
-                    if ui.add_sized(size, egui::Button::new(t!("📁 匯入資料夾…"))).clicked() {
-                        self.act(Action::ImportFolder);
-                    }
-                    if ui.add_sized(size, egui::Button::new(t!("⬇ 從網址下載…"))).clicked() {
-                        self.act(Action::OpenYtdlp);
-                    }
+            ui.add_space((ui.available_height() * 0.22).max(24.0));
+            egui::Frame::none()
+                .fill(t.bg_elevated)
+                .stroke(Stroke::new(1.0_f32, t.separator))
+                .rounding((rounding() + 2.0).min(12.0))
+                .inner_margin(egui::Margin::symmetric(28.0, 22.0))
+                .show(ui, |ui| {
+                    ui.set_max_width(580.0);
+                    ui.vertical_centered(|ui| {
+                        if self.view == View::Trash {
+                            ui.label(RichText::new("🗑").size(26.0).weak());
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(t!("垃圾桶是空的")).size(16.0).weak());
+                        } else if empty_library {
+                            ui.label(RichText::new(t!("資源庫還是空的")).size(18.0).strong());
+                            ui.add_space(14.0);
+                            let size = [164.0, 38.0];
+                            ui.horizontal_wrapped(|ui| {
+                                let w = size[0] * 3.0 + ui.spacing().item_spacing.x * 2.0;
+                                if ui.available_width() > w {
+                                    ui.add_space((ui.available_width() - w) / 2.0);
+                                }
+                                let primary = egui::Button::new(RichText::new(t!("📄 匯入檔案…")).strong().color(accent()))
+                                    .fill(t.accent_soft)
+                                    .stroke(Stroke::new(1.0_f32, accent().gamma_multiply(0.55)));
+                                if ui.add_sized(size, primary).clicked() {
+                                    self.act(Action::ImportFiles);
+                                }
+                                if ui.add_sized(size, egui::Button::new(t!("📁 匯入資料夾…"))).clicked() {
+                                    self.act(Action::ImportFolder);
+                                }
+                                if ui.add_sized(size, egui::Button::new(t!("⬇ 從網址下載…"))).clicked() {
+                                    self.act(Action::OpenYtdlp);
+                                }
+                            });
+                            ui.add_space(12.0);
+                            ui.label(RichText::new(t!("也可以直接把檔案或資料夾拖進視窗，或用 Ctrl+V 貼上")).weak());
+                            if ui.link(t!("安裝瀏覽器擴充功能，在網頁上按右鍵就能加入素材")).clicked() {
+                                self.act(Action::OpenSettingsAt(crate::config::SettingsPage::Integration));
+                            }
+                        } else {
+                            ui.label(RichText::new(t!("沒有符合條件的項目")).size(16.0).strong());
+                            let conditions = self.condition_summary();
+                            if !conditions.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(t!("目前的條件：{conditions}", conditions = conditions.join(t!("、")))).small().weak());
+                            }
+                            ui.add_space(12.0);
+                            let had_filters = !self.search.trim().is_empty() || !self.tag_filter.is_empty() || self.filter_count() > 0;
+                            let btn_label = if had_filters { t!("清除篩選") } else { t!("回到全部素材") };
+                            let btn = egui::Button::new(RichText::new(btn_label).strong().color(accent()))
+                                .fill(t.accent_soft)
+                                .stroke(Stroke::new(1.0_f32, accent().gamma_multiply(0.55)));
+                            if ui.add(btn).clicked() {
+                                self.clear_filters();
+                                self.search.clear();
+                                if self.config.search_all {
+                                    self.config.search_all = false;
+                                    self.config.save();
+                                }
+                                if !had_filters && self.view != View::All {
+                                    self.act(Action::SetView(View::All));
+                                }
+                            }
+                        }
+                    });
                 });
-                ui.add_space(10.0);
-                ui.label(RichText::new(t!("也可以直接把檔案或資料夾拖進視窗，或用 Ctrl+V 貼上")).weak());
-                if ui.link(t!("安裝瀏覽器擴充功能，在網頁上按右鍵就能加入素材")).clicked() {
-                    self.act(Action::OpenSettingsAt(crate::config::SettingsPage::Integration));
-                }
-            } else {
-                ui.label(RichText::new(t!("沒有符合條件的項目")).size(16.0).weak());
-                let conditions = self.condition_summary();
-                if !conditions.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(RichText::new(t!("目前的條件：{conditions}", conditions = conditions.join(t!("、")))).small().weak());
-                }
-                ui.add_space(10.0);
-                let had_filters = !self.search.trim().is_empty() || !self.tag_filter.is_empty() || self.filter_count() > 0;
-                let btn_label = if had_filters { t!("清除篩選") } else { t!("回到全部素材") };
-                if ui.button(btn_label).clicked() {
-                    self.clear_filters();
-                    self.search.clear();
-                    if self.config.search_all {
-                        self.config.search_all = false;
-                        self.config.save();
-                    }
-                    if !had_filters && self.view != View::All {
-                        self.act(Action::SetView(View::All));
-                    }
-                }
-            }
         });
     }
 

@@ -1169,12 +1169,16 @@ impl App {
             .anchor(Align2::RIGHT_BOTTOM, [-16.0, -36.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                let tok = tokens();
                 for t in self.toasts() {
-                    let mut frame = egui::Frame::popup(ui.style());
-                    if t.error {
-                        frame = frame.stroke(Stroke::new(1.5_f32, danger()));
-                    }
-                    frame.show(ui, |ui| {
+                    let stripe = if t.error { danger() } else { accent() };
+                    let frame = egui::Frame::none()
+                        .fill(tok.bg_elevated)
+                        .stroke(Stroke::new(if t.error { 1.5_f32 } else { 1.0_f32 }, if t.error { danger() } else { tok.outline }))
+                        .rounding(rounding())
+                        .inner_margin(egui::Margin { left: 12.0, right: 10.0, top: 7.0, bottom: 7.0 })
+                        .shadow(ui.visuals().popup_shadow);
+                    let resp = frame.show(ui, |ui| {
                         ui.set_max_width(380.0);
                         match &t.action {
                             None => {
@@ -1193,6 +1197,10 @@ impl App {
                             }
                         }
                     });
+                    let r = resp.response.rect;
+                    let bar = Rect::from_min_max(r.min + vec2(3.0, 5.0), pos2(r.min.x + 6.0, r.max.y - 5.0));
+                    ui.painter().rect_filled(bar, 1.5, stripe);
+                    ui.add_space(4.0);
                 }
             });
         let pointer = ctx.input(|i| i.pointer.latest_pos());

@@ -179,6 +179,11 @@ impl App {
         usize::from(!self.ext_filter.is_empty()) + usize::from(self.min_rating > 0) + usize::from(self.color_filter.is_some())
     }
 
+    /// Whether any filter cleared by "全部清除" is active (tags, formats, rating, colour).
+    pub fn has_filters(&self) -> bool {
+        !self.tag_filter.is_empty() || self.filter_count() > 0
+    }
+
     pub fn clear_filters(&mut self) {
         self.tag_filter.clear();
         self.ext_filter.clear();
@@ -457,10 +462,8 @@ impl App {
                             self.act(Action::SaveSmartFolder);
                             self.filter_open = false;
                         }
-                        if self.filter_count() > 0 && ui.button(t!("全部清除")).clicked() {
-                            self.ext_filter.clear();
-                            self.min_rating = 0;
-                            self.color_filter = None;
+                        if self.has_filters() && ui.button(t!("全部清除")).clicked() {
+                            self.clear_filters();
                         }
                     });
                 });
@@ -525,7 +528,7 @@ impl App {
                         self.config.search_all = false;
                         self.config.save();
                     }
-                    if (!self.tag_filter.is_empty() || self.filter_count() > 0) && ui.small_button(t!("全部清除")).clicked() {
+                    if self.has_filters() && ui.small_button(t!("全部清除")).clicked() {
                         self.clear_filters();
                     }
                 });
@@ -710,5 +713,68 @@ mod tests {
             two_row_search_w > app.search_box_width(500.0, true),
             "two-row mode should not subtract the right toolbar width"
         );
+    }
+
+    #[test]
+    fn filter_popover_clear_all_clears_tags_like_condition_row() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        app.tag_filter = vec!["貓".into()];
+        app.ext_filter = vec!["png".into()];
+        app.min_rating = 4;
+        app.color_filter = Some([230, 60, 60]);
+        app.filter_open = true;
+        let anchor = Rect::from_min_size(pos2(100.0, 20.0), vec2(80.0, 24.0));
+        let mut clear_pos = None;
+        let frame = |ctx: &egui::Context, app: &mut crate::app::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1000.0, 700.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                app.filter_popover(ctx, anchor);
+            })
+        };
+        // First pass to lay out the popover and locate the "全部清除" button from the painted text.
+        fn find_text(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == needle => Some(t.pos + t.galley.size() * 0.5),
+                egui::epaint::Shape::Vec(list) => list.iter().find_map(|s| find_text(s, needle)),
+                _ => None,
+            }
+        }
+        let _ = frame(&ctx, &mut app, Vec::new());
+        let out = frame(&ctx, &mut app, Vec::new());
+        for clipped in &out.shapes {
+            if let Some(p) = find_text(&clipped.shape, t!("全部清除")) {
+                clear_pos = Some(p);
+            }
+        }
+        let pos = clear_pos.expect("全部清除 button should be rendered in filter popover");
+        let press = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let release = vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let _ = frame(&ctx, &mut app, press);
+        let _ = frame(&ctx, &mut app, release);
+        assert!(app.tag_filter.is_empty(), "tag filter should be cleared");
+        assert!(app.ext_filter.is_empty(), "ext filter should be cleared");
+        assert_eq!(app.min_rating, 0, "rating filter should be cleared");
+        assert!(app.color_filter.is_none(), "color filter should be cleared");
     }
 }

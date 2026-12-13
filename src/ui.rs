@@ -25,7 +25,7 @@ use crate::{
         jobs::{BgJob, JobKind},
         is_candidate, Action, App, Dialog, DragFolder, DragIds, DragSmart, InlineEdit, MediaTask, SortKey, View, ViewerTab,
     },
-    config::{ClipSort, ImportMode, ThemeSetting, ViewMode},
+    config::{ClipSort, ImportMode, ThemePreset, ThemeSetting, UiDensity, ViewMode},
     library::{Library, Originals},
     media::{fmt_duration, fmt_precise},
     model::MediaKind,
@@ -120,7 +120,7 @@ fn toggle_pill(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
     let button = egui::Button::new(label)
         .fill(if on { t.accent_soft } else { Color32::TRANSPARENT })
         .stroke(if on { Stroke::new(1.0_f32, accent().gamma_multiply(0.6)) } else { ui.visuals().widgets.inactive.bg_stroke })
-        .rounding(CHIP_ROUNDING);
+        .rounding(tokens().chip_rounding);
     ui.add(button)
 }
 
@@ -131,7 +131,7 @@ fn accent_chip(ui: &mut Ui, text: &str) -> bool {
     egui::Frame::none()
         .fill(t.accent_soft)
         .stroke(Stroke::new(1.0_f32, accent().gamma_multiply(0.45)))
-        .rounding(CHIP_ROUNDING)
+        .rounding(tokens().chip_rounding)
         .inner_margin(egui::Margin::symmetric(8.0, 2.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -151,7 +151,7 @@ fn chip_parts(ui: &mut Ui, text: &str, clickable: bool) -> (bool, bool) {
     let (mut clicked, mut removed) = (false, false);
     egui::Frame::none()
         .fill(ui.visuals().widgets.inactive.bg_fill)
-        .rounding(CHIP_ROUNDING)
+        .rounding(tokens().chip_rounding)
         .inner_margin(egui::Margin::symmetric(8.0, 2.0))
         .show(ui, |ui| {
             ui.horizontal(|ui| {

@@ -8,6 +8,7 @@
 //! The drawing code uses the named colours below (`accent()`, `star()`, …) and
 //! the constants, never raw RGB values, so a change here changes it everywhere.
 
+use crate::config::{ThemePreset, UiDensity};
 use catppuccin_egui::{LATTE, MOCHA};
 use eframe::egui::{self, vec2, Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
 
@@ -64,6 +65,12 @@ pub(crate) struct Tokens {
     /// Section labels in the download window; the in / out marks and the
     /// loudness curve of the player.
     pub info: Color32,
+
+    // Shape language per theme preset.
+    pub rounding: f32,
+    pub chip_rounding: f32,
+    pub window_rounding: f32,
+    pub menu_rounding: f32,
 }
 
 const fn gray(v: u8) -> Color32 {
@@ -98,6 +105,10 @@ const DARK: Tokens = Tokens {
     warning: Color32::from_rgb(250, 180, 60),
     danger: Color32::from_rgb(255, 120, 110),
     info: MOCHA.blue,
+    rounding: 5.0,
+    chip_rounding: 10.0,
+    window_rounding: 8.0,
+    menu_rounding: 6.0,
 };
 
 /// Latte as it is (its background is already close to neutral), with the
@@ -126,13 +137,262 @@ const LIGHT_TOKENS: Tokens = Tokens {
     warning: Color32::from_rgb(176, 104, 0),
     danger: Color32::from_rgb(200, 50, 40),
     info: LATTE.blue,
+    rounding: 5.0,
+    chip_rounding: 10.0,
+    window_rounding: 8.0,
+    menu_rounding: 6.0,
 };
 
-/// Corners of thumbnails, cards, frames and controls; of chips; of windows and menus.
+/// Muji Warm (dark): warm walnut charcoal with soft terracotta accents.
+const MUJI_DARK: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(20, 18, 16),
+    bg_panel: Color32::from_rgb(34, 31, 28),
+    bg_elevated: Color32::from_rgb(44, 40, 36),
+    bg_faint: Color32::from_rgb(39, 36, 32),
+    bg_control: Color32::from_rgb(54, 49, 44),
+    bg_hover: Color32::from_rgb(68, 62, 56),
+    bg_pressed: Color32::from_rgb(82, 74, 66),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(24, 22, 20),
+    text: Color32::from_rgb(234, 227, 217),
+    text_muted: Color32::from_rgb(172, 162, 148),
+    separator: Color32::from_rgb(52, 47, 42),
+    outline: Color32::from_rgb(116, 106, 94),
+    accent: Color32::from_rgb(216, 152, 102),
+    accent_soft: Color32::from_rgba_premultiplied(42, 28, 16, 48),
+    selection_bg: Color32::from_rgb(178, 114, 68),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(220, 160, 112),
+    star: Color32::from_rgb(236, 188, 76),
+    good: Color32::from_rgb(126, 190, 134),
+    warning: Color32::from_rgb(236, 174, 82),
+    danger: Color32::from_rgb(232, 116, 104),
+    info: Color32::from_rgb(132, 176, 218),
+    rounding: 7.0,
+    chip_rounding: 12.0,
+    window_rounding: 10.0,
+    menu_rounding: 8.0,
+};
+
+/// Muji Warm (light): soft washi-linen paper with muted terracotta brown.
+const MUJI_LIGHT: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(234, 229, 219),
+    bg_panel: Color32::from_rgb(246, 243, 236),
+    bg_elevated: Color32::from_rgb(252, 250, 246),
+    bg_faint: Color32::from_rgb(240, 236, 227),
+    bg_control: Color32::from_rgb(232, 226, 214),
+    bg_hover: Color32::from_rgb(222, 215, 202),
+    bg_pressed: Color32::from_rgb(210, 202, 188),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(236, 231, 221),
+    text: Color32::from_rgb(64, 56, 48),
+    text_muted: Color32::from_rgb(126, 116, 104),
+    separator: Color32::from_rgb(224, 218, 206),
+    outline: Color32::from_rgb(168, 158, 144),
+    accent: Color32::from_rgb(158, 92, 56),
+    accent_soft: Color32::from_rgba_premultiplied(24, 14, 8, 30),
+    selection_bg: Color32::from_rgb(148, 84, 50),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(158, 92, 56),
+    star: Color32::from_rgb(186, 132, 32),
+    good: Color32::from_rgb(62, 132, 82),
+    warning: Color32::from_rgb(174, 110, 26),
+    danger: Color32::from_rgb(188, 66, 56),
+    info: Color32::from_rgb(66, 116, 168),
+    rounding: 7.0,
+    chip_rounding: 12.0,
+    window_rounding: 10.0,
+    menu_rounding: 8.0,
+};
+
+/// Matcha Studio (dark): deep pine ink with calm sage-green accents.
+const MATCHA_DARK: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(16, 20, 17),
+    bg_panel: Color32::from_rgb(26, 32, 28),
+    bg_elevated: Color32::from_rgb(35, 43, 38),
+    bg_faint: Color32::from_rgb(31, 38, 33),
+    bg_control: Color32::from_rgb(45, 55, 48),
+    bg_hover: Color32::from_rgb(58, 70, 61),
+    bg_pressed: Color32::from_rgb(70, 84, 74),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(20, 25, 21),
+    text: Color32::from_rgb(224, 232, 224),
+    text_muted: Color32::from_rgb(160, 174, 162),
+    separator: Color32::from_rgb(43, 53, 46),
+    outline: Color32::from_rgb(98, 116, 102),
+    accent: Color32::from_rgb(126, 194, 138),
+    accent_soft: Color32::from_rgba_premultiplied(22, 38, 26, 44),
+    selection_bg: Color32::from_rgb(76, 136, 88),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(134, 202, 146),
+    star: Color32::from_rgb(240, 194, 68),
+    good: Color32::from_rgb(126, 204, 138),
+    warning: Color32::from_rgb(242, 182, 78),
+    danger: Color32::from_rgb(238, 120, 112),
+    info: Color32::from_rgb(124, 184, 226),
+    rounding: 6.0,
+    chip_rounding: 11.0,
+    window_rounding: 9.0,
+    menu_rounding: 7.0,
+};
+
+/// Matcha Studio (light): soft sage-tinted paper with moss-green accents.
+const MATCHA_LIGHT: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(228, 234, 225),
+    bg_panel: Color32::from_rgb(242, 246, 240),
+    bg_elevated: Color32::from_rgb(250, 252, 249),
+    bg_faint: Color32::from_rgb(235, 240, 233),
+    bg_control: Color32::from_rgb(224, 232, 222),
+    bg_hover: Color32::from_rgb(212, 222, 210),
+    bg_pressed: Color32::from_rgb(198, 211, 196),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(230, 236, 227),
+    text: Color32::from_rgb(42, 54, 44),
+    text_muted: Color32::from_rgb(106, 122, 108),
+    separator: Color32::from_rgb(216, 225, 213),
+    outline: Color32::from_rgb(146, 164, 148),
+    accent: Color32::from_rgb(66, 122, 76),
+    accent_soft: Color32::from_rgba_premultiplied(12, 24, 14, 30),
+    selection_bg: Color32::from_rgb(58, 112, 68),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(66, 122, 76),
+    star: Color32::from_rgb(184, 130, 18),
+    good: Color32::from_rgb(44, 134, 68),
+    warning: Color32::from_rgb(176, 108, 18),
+    danger: Color32::from_rgb(192, 58, 50),
+    info: Color32::from_rgb(52, 114, 172),
+    rounding: 6.0,
+    chip_rounding: 11.0,
+    window_rounding: 9.0,
+    menu_rounding: 7.0,
+};
+
+/// Monochrome Pro (dark): pure neutral darkroom grey with crisp silver accent.
+const MONO_DARK: Tokens = Tokens {
+    bg_sunken: gray(12),
+    bg_panel: gray(26),
+    bg_elevated: gray(35),
+    bg_faint: gray(31),
+    bg_control: gray(46),
+    bg_hover: gray(60),
+    bg_pressed: gray(74),
+    bg_viewer: gray(16),
+    kbd_bg: gray(18),
+    text: gray(230),
+    text_muted: gray(168),
+    separator: gray(44),
+    outline: gray(108),
+    accent: gray(222),
+    accent_soft: Color32::from_rgba_premultiplied(38, 38, 38, 42),
+    selection_bg: gray(212),
+    selection_fg: gray(18),
+    link: gray(222),
+    star: Color32::from_rgb(245, 198, 60),
+    good: Color32::from_rgb(112, 200, 124),
+    warning: Color32::from_rgb(242, 182, 68),
+    danger: Color32::from_rgb(245, 118, 112),
+    info: Color32::from_rgb(142, 184, 236),
+    rounding: 3.0,
+    chip_rounding: 6.0,
+    window_rounding: 6.0,
+    menu_rounding: 4.0,
+};
+
+/// Monochrome Pro (light): pure neutral light grey with graphite accent.
+const MONO_LIGHT: Tokens = Tokens {
+    bg_sunken: gray(232),
+    bg_panel: gray(245),
+    bg_elevated: gray(255),
+    bg_faint: gray(239),
+    bg_control: gray(229),
+    bg_hover: gray(216),
+    bg_pressed: gray(202),
+    bg_viewer: gray(16),
+    kbd_bg: gray(234),
+    text: gray(28),
+    text_muted: gray(108),
+    separator: gray(220),
+    outline: gray(148),
+    accent: gray(52),
+    accent_soft: Color32::from_rgba_premultiplied(10, 10, 10, 26),
+    selection_bg: gray(48),
+    selection_fg: Color32::WHITE,
+    link: gray(52),
+    star: Color32::from_rgb(186, 130, 0),
+    good: Color32::from_rgb(34, 136, 68),
+    warning: Color32::from_rgb(176, 104, 0),
+    danger: Color32::from_rgb(196, 52, 44),
+    info: Color32::from_rgb(48, 108, 186),
+    rounding: 3.0,
+    chip_rounding: 6.0,
+    window_rounding: 6.0,
+    menu_rounding: 4.0,
+};
+
+/// Mist Blue (dark): deep slate blue-grey with soft sky-blue accents.
+const MIST_DARK: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(15, 19, 25),
+    bg_panel: Color32::from_rgb(25, 30, 38),
+    bg_elevated: Color32::from_rgb(34, 41, 52),
+    bg_faint: Color32::from_rgb(30, 36, 46),
+    bg_control: Color32::from_rgb(44, 53, 66),
+    bg_hover: Color32::from_rgb(57, 68, 84),
+    bg_pressed: Color32::from_rgb(70, 83, 102),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(19, 24, 31),
+    text: Color32::from_rgb(224, 232, 244),
+    text_muted: Color32::from_rgb(158, 172, 194),
+    separator: Color32::from_rgb(43, 52, 65),
+    outline: Color32::from_rgb(98, 114, 138),
+    accent: Color32::from_rgb(106, 168, 250),
+    accent_soft: Color32::from_rgba_premultiplied(18, 32, 48, 46),
+    selection_bg: Color32::from_rgb(56, 118, 210),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(116, 176, 252),
+    star: Color32::from_rgb(250, 198, 64),
+    good: Color32::from_rgb(110, 202, 136),
+    warning: Color32::from_rgb(248, 182, 72),
+    danger: Color32::from_rgb(250, 120, 116),
+    info: Color32::from_rgb(106, 168, 250),
+    rounding: 6.0,
+    chip_rounding: 10.0,
+    window_rounding: 9.0,
+    menu_rounding: 7.0,
+};
+
+/// Mist Blue (light): cool mist paper with crisp cobalt-blue accents.
+const MIST_LIGHT: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(228, 234, 243),
+    bg_panel: Color32::from_rgb(242, 245, 250),
+    bg_elevated: Color32::from_rgb(252, 253, 255),
+    bg_faint: Color32::from_rgb(235, 240, 247),
+    bg_control: Color32::from_rgb(224, 231, 241),
+    bg_hover: Color32::from_rgb(212, 222, 236),
+    bg_pressed: Color32::from_rgb(198, 211, 229),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(230, 236, 245),
+    text: Color32::from_rgb(36, 45, 62),
+    text_muted: Color32::from_rgb(104, 118, 140),
+    separator: Color32::from_rgb(216, 224, 236),
+    outline: Color32::from_rgb(146, 162, 186),
+    accent: Color32::from_rgb(48, 108, 208),
+    accent_soft: Color32::from_rgba_premultiplied(10, 22, 40, 28),
+    selection_bg: Color32::from_rgb(44, 98, 194),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(48, 108, 208),
+    star: Color32::from_rgb(190, 130, 0),
+    good: Color32::from_rgb(32, 138, 76),
+    warning: Color32::from_rgb(180, 108, 0),
+    danger: Color32::from_rgb(200, 52, 46),
+    info: Color32::from_rgb(48, 108, 208),
+    rounding: 6.0,
+    chip_rounding: 10.0,
+    window_rounding: 9.0,
+    menu_rounding: 7.0,
+};
+
+/// Default corner radius used by legacy callers before per-preset tokens.
 pub(crate) const ROUNDING: f32 = 4.0;
-pub(crate) const CHIP_ROUNDING: f32 = 10.0;
-const WINDOW_ROUNDING: f32 = 8.0;
-const MENU_ROUNDING: f32 = 6.0;
 
 /// Type sizes (points). CJK glyphs need a little more than egui's defaults to stay legible small.
 const TEXT_SMALL: f32 = 11.2;
@@ -148,18 +408,57 @@ pub(crate) const PILL_BG: Color32 = Color32::from_black_alpha(170);
 
 /// The light theme is on this frame (set at the start of each frame).
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Active theme preset index (matches `ThemePreset::ALL`).
+static PRESET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-pub(crate) fn set_light_theme(light: bool) {
+fn preset_to_u8(p: ThemePreset) -> u8 {
+    match p {
+        ThemePreset::ClassicOrange => 0,
+        ThemePreset::MujiWarm => 1,
+        ThemePreset::MatchaStudio => 2,
+        ThemePreset::MonochromePro => 3,
+        ThemePreset::MistBlue => 4,
+    }
+}
+
+fn preset_from_u8(v: u8) -> ThemePreset {
+    match v {
+        1 => ThemePreset::MujiWarm,
+        2 => ThemePreset::MatchaStudio,
+        3 => ThemePreset::MonochromePro,
+        4 => ThemePreset::MistBlue,
+        _ => ThemePreset::ClassicOrange,
+    }
+}
+
+pub(crate) fn set_theme_state(preset: ThemePreset, light: bool) {
+    PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
     LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Design tokens for any preset + dark/light pair (used by both the live UI and
+/// the theme preview cards in Settings).
+pub(crate) fn preset_tokens(preset: ThemePreset, light: bool) -> &'static Tokens {
+    match (preset, light) {
+        (ThemePreset::ClassicOrange, false) => &DARK,
+        (ThemePreset::ClassicOrange, true) => &LIGHT_TOKENS,
+        (ThemePreset::MujiWarm, false) => &MUJI_DARK,
+        (ThemePreset::MujiWarm, true) => &MUJI_LIGHT,
+        (ThemePreset::MatchaStudio, false) => &MATCHA_DARK,
+        (ThemePreset::MatchaStudio, true) => &MATCHA_LIGHT,
+        (ThemePreset::MonochromePro, false) => &MONO_DARK,
+        (ThemePreset::MonochromePro, true) => &MONO_LIGHT,
+        (ThemePreset::MistBlue, false) => &MIST_DARK,
+        (ThemePreset::MistBlue, true) => &MIST_LIGHT,
+    }
 }
 
 /// The tokens of the theme on screen.
 pub(crate) fn tokens() -> &'static Tokens {
-    if LIGHT.load(std::sync::atomic::Ordering::Relaxed) {
-        &LIGHT_TOKENS
-    } else {
-        &DARK
-    }
+    preset_tokens(
+        preset_from_u8(PRESET.load(std::sync::atomic::Ordering::Relaxed)),
+        LIGHT.load(std::sync::atomic::Ordering::Relaxed),
+    )
 }
 
 pub(crate) fn accent() -> Color32 {
@@ -216,14 +515,15 @@ pub fn set_title_bar_dark(frame: &eframe::Frame, dark: bool) {
     };
 }
 
-/// Fonts once, then both themes' styles. Called at start and whenever the
-/// theme setting changes.
-pub fn apply_theme(ctx: &egui::Context) {
+/// Fonts once, then both themes' styles for the chosen preset and density.
+/// Called at start and whenever the theme, preset, density, or preview changes.
+pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset, density: UiDensity) {
     load_fonts(ctx);
-    for (theme, tokens, palette) in [(egui::Theme::Dark, &DARK, MOCHA), (egui::Theme::Light, &LIGHT_TOKENS, LATTE)] {
+    PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
+    for (theme, light, palette) in [(egui::Theme::Dark, false, MOCHA), (egui::Theme::Light, true, LATTE)] {
         let mut style = (*ctx.style_of(theme)).clone();
         catppuccin_egui::set_style_theme(&mut style, palette);
-        brand(&mut style, tokens);
+        brand(&mut style, preset_tokens(preset, light), density);
         ctx.set_style_of(theme, style);
     }
 }
@@ -290,7 +590,7 @@ fn font_dirs(system_root: Option<std::ffi::OsString>) -> Vec<std::path::PathBuf>
 
 /// OrangeLink's layers and colours over the Catppuccin base, and the shared
 /// spacing, corners and type sizes.
-fn brand(style: &mut egui::Style, t: &Tokens) {
+fn brand(style: &mut egui::Style, t: &Tokens, density: UiDensity) {
     let v = &mut style.visuals;
     v.panel_fill = t.bg_panel;
     v.window_fill = t.bg_panel;
@@ -303,8 +603,8 @@ fn brand(style: &mut egui::Style, t: &Tokens) {
     v.error_fg_color = t.danger;
     v.selection.bg_fill = t.selection_bg;
     v.selection.stroke = Stroke::new(1.0_f32, t.selection_fg);
-    v.window_rounding = Rounding::same(WINDOW_ROUNDING);
-    v.menu_rounding = Rounding::same(MENU_ROUNDING);
+    v.window_rounding = Rounding::same(t.window_rounding);
+    v.menu_rounding = Rounding::same(t.menu_rounding);
 
     let w = &mut v.widgets;
     // Labels and separators.
@@ -322,18 +622,23 @@ fn brand(style: &mut egui::Style, t: &Tokens) {
         state.bg_fill = fill;
         state.weak_bg_fill = fill;
         state.bg_stroke.color = edge;
-        state.rounding = Rounding::same(ROUNDING);
+        state.rounding = Rounding::same(t.rounding);
     }
-    w.noninteractive.rounding = Rounding::same(ROUNDING);
+    w.noninteractive.rounding = Rounding::same(t.rounding);
     w.inactive.fg_stroke.color = t.text;
     w.hovered.fg_stroke.color = t.text;
     w.active.fg_stroke.color = t.text;
     w.open.fg_stroke.color = t.text;
 
     let s = &mut style.spacing;
-    s.item_spacing = vec2(8.0, 6.0);
-    s.button_padding = vec2(8.0, 4.0);
-    s.menu_margin = egui::Margin::same(6.0);
+    let (item_spacing, button_padding, menu_margin) = match density {
+        UiDensity::Compact => (vec2(6.0, 4.0), vec2(6.0, 2.5), 4.0),
+        UiDensity::Standard => (vec2(8.0, 6.0), vec2(8.0, 4.0), 6.0),
+        UiDensity::Comfortable => (vec2(10.0, 8.0), vec2(11.0, 6.0), 8.0),
+    };
+    s.item_spacing = item_spacing;
+    s.button_padding = button_padding;
+    s.menu_margin = egui::Margin::same(menu_margin);
     // Thin until the pointer comes near; a little wider than egui's 2 px so it can be found.
     s.scroll.floating_width = 4.0;
     s.scroll.bar_width = 10.0;
@@ -369,5 +674,30 @@ mod tests {
         assert_eq!(cjk_fonts(Lang::ZhCn)[0], "msyh.ttc");
         assert_eq!(cjk_fonts(Lang::Ja)[0], "YuGothM.ttc");
         assert_eq!(cjk_fonts(Lang::Ko)[0], "malgun.ttf");
+    }
+
+    #[test]
+    fn every_preset_has_neutral_viewer_and_readable_dark_light_contrast() {
+        let luma = |c: Color32| 0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b());
+        for preset in ThemePreset::ALL {
+            let dark = preset_tokens(preset, false);
+            let light = preset_tokens(preset, true);
+            assert!(luma(dark.bg_panel) < 60.0, "{preset:?} dark panel should be dark");
+            assert!(luma(dark.text) - luma(dark.bg_panel) > 140.0, "{preset:?} dark text needs contrast");
+            assert!(luma(light.bg_panel) > 220.0, "{preset:?} light panel should be light");
+            assert!(luma(light.bg_panel) - luma(light.text) > 140.0, "{preset:?} light text needs contrast");
+            for t in [dark, light] {
+                assert_eq!(t.bg_viewer.r(), t.bg_viewer.g(), "{preset:?} viewer backdrop must stay neutral");
+                assert_eq!(t.bg_viewer.g(), t.bg_viewer.b(), "{preset:?} viewer backdrop must stay neutral");
+            }
+        }
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Compact);
+        let compact = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
+        let muji_bg = ctx.style_of(egui::Theme::Light).visuals.panel_fill;
+        assert_eq!(muji_bg, MUJI_LIGHT.bg_panel);
+        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Comfortable);
+        let comfortable = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
+        assert!(comfortable.x > compact.x && comfortable.y > compact.y);
     }
 }

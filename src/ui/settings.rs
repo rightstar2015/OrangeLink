@@ -45,6 +45,8 @@ struct PageOut {
     then: Option<Action>,
     /// Run the tools check (first look at the page, or 重新檢查).
     check_tools: bool,
+    /// Theme preset currently hovered in the preview card grid.
+    hovered_preset: Option<ThemePreset>,
 }
 
 fn group(ui: &mut Ui, title: &str) {
@@ -87,10 +89,14 @@ impl App {
         self.apply_pending_settings(ctx);
         if !self.show_settings {
             self.chat_keywords_draft = None;
+            if self.theme_preview.take().is_some() {
+                self.apply_settings(ctx);
+            }
             return;
         }
         let mut open = true;
         let before = self.config.clone();
+        let prev_preview = self.theme_preview;
         let mut out = PageOut::default();
         let center = ctx.screen_rect().center();
         egui::Window::new(t!("設定"))
@@ -173,11 +179,18 @@ impl App {
                 self.toast(t!("該資料夾裡沒有 ffmpeg.exe"));
             }
         }
+        self.theme_preview = if open { out.hovered_preset } else { None };
         let c = &self.config;
         if c.volume != before.volume {
             self.act(Action::VolumeChanged);
         }
-        if c.theme != before.theme || c.ui_scale != before.ui_scale || c.language != before.language {
+        if c.theme != before.theme
+            || c.theme_preset != before.theme_preset
+            || c.ui_density != before.ui_density
+            || self.theme_preview != prev_preview
+            || c.ui_scale != before.ui_scale
+            || c.language != before.language
+        {
             self.apply_settings(ctx);
         }
         let servers = |c: &crate::config::Config| {
@@ -219,12 +232,41 @@ impl App {
                         });
                     });
                 }
-                if f.show(ui, t!("主題 深色 淺色 跟隨系統")) {
+                if f.show(ui, t!("主題 深色 淺色 跟隨系統 風格 無印 抹茶 橘色 暗房 藍")) {
                     ui.horizontal(|ui| {
-                        ui.label(t!("主題"));
+                        ui.label(t!("明暗模式"));
                         ui.selectable_value(&mut c.theme, ThemeSetting::Dark, t!("深色"));
                         ui.selectable_value(&mut c.theme, ThemeSetting::Light, t!("淺色"));
                         ui.selectable_value(&mut c.theme, ThemeSetting::System, t!("跟隨系統"));
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t!("風格主題"));
+                        ui.label(RichText::new(t!("滑鼠移到卡片可即時預覽，點擊套用")).small().weak());
+                    });
+                    ui.add_space(4.0);
+                    let is_light = !ui.visuals().dark_mode;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                        for preset in ThemePreset::ALL {
+                            let selected = c.theme_preset == preset;
+                            let resp = theme_preview_card(ui, preset, is_light, selected);
+                            if resp.hovered() {
+                                out.hovered_preset = Some(preset);
+                            }
+                            if resp.clicked() {
+                                c.theme_preset = preset;
+                            }
+                        }
+                    });
+                }
+                if f.show(ui, t!("介面密度 緊湊 標準 寬鬆 間距")) {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t!("介面密度"));
+                        for density in UiDensity::ALL {
+                            ui.selectable_value(&mut c.ui_density, density, density.label());
+                        }
                     });
                 }
                 if f.show(ui, t!("介面縮放 字體大小")) {
@@ -882,5 +924,175 @@ fn export_presets_ui(ui: &mut Ui, presets: &mut Vec<crate::config::ExportPreset>
     }
     if ui.button(t!("＋ 新增預設組")).clicked() {
         presets.push(ExportPreset::default());
+    }
+}
+
+/// Interactive visual preview card for a theme preset (mini UI mockup + palette dots).
+fn theme_preview_card(ui: &mut Ui, preset: ThemePreset, light: bool, selected: bool) -> egui::Response {
+    let size = vec2(166.0, 96.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    let pt = preset_tokens(preset, light);
+    let cur = tokens();
+    let painter = ui.painter();
+    let card_r = pt.rounding.clamp(4.0, 8.0);
+
+    // Card surface & selection/hover border.
+    painter.rect_filled(rect, card_r, cur.bg_elevated);
+    let border = if selected {
+        Stroke::new(2.0_f32, cur.accent)
+    } else if resp.hovered() {
+        Stroke::new(1.5_f32, cur.outline)
+    } else {
+        Stroke::new(1.0_f32, cur.separator)
+    };
+    painter.rect_stroke(rect, card_r, border);
+
+    // Upper miniature UI mockup showing the preset's own tokens.
+    let preview = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.max.x - 5.0, rect.min.y + 58.0));
+    let inner_r = (pt.rounding - 1.0).max(2.0);
+    painter.rect_filled(preview, inner_r, pt.bg_panel);
+    painter.rect_stroke(preview, inner_r, Stroke::new(1.0_f32, pt.separator));
+
+    // Mini top toolbar.
+    let bar = Rect::from_min_max(preview.min, pos2(preview.max.x, preview.min.y + 13.0));
+    painter.rect_filled(bar, inner_r, pt.bg_elevated);
+    painter.line_segment([pos2(bar.min.x, bar.max.y), pos2(bar.max.x, bar.max.y)], Stroke::new(1.0_f32, pt.separator));
+    // Search box + accent pill inside mini toolbar.
+    let search = Rect::from_min_size(bar.min + vec2(6.0, 3.0), vec2(54.0, 7.0));
+    painter.rect_filled(search, 2.0, pt.bg_sunken);
+    let pill = Rect::from_min_size(pos2(bar.max.x - 24.0, bar.min.y + 3.0), vec2(18.0, 7.0));
+    painter.rect_filled(pill, 3.0, pt.accent);
+
+    // Mini left sidebar.
+    let side = Rect::from_min_max(pos2(preview.min.x, bar.max.y), pos2(preview.min.x + 38.0, preview.max.y));
+    painter.rect_filled(side, 0.0, pt.bg_faint);
+    painter.line_segment([pos2(side.max.x, side.min.y), pos2(side.max.x, side.max.y)], Stroke::new(1.0_f32, pt.separator));
+    for (idx, active) in [(0, false), (1, true), (2, false)] {
+        let row = Rect::from_min_size(side.min + vec2(4.0, 5.0 + idx as f32 * 10.0), vec2(30.0, 7.0));
+        if active {
+            painter.rect_filled(row, 2.0, pt.accent_soft);
+            painter.rect_filled(Rect::from_min_size(row.min, vec2(2.5, row.height())), 1.0, pt.accent);
+            painter.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 2.5), vec2(18.0, 2.0)), 1.0, pt.accent);
+        } else {
+            painter.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 2.5), vec2(20.0, 2.0)), 1.0, pt.text_muted.gamma_multiply(0.65));
+        }
+    }
+
+    // Mini grid thumbnails on the right.
+    let grid_left = side.max.x + 6.0;
+    let grid_top = bar.max.y + 6.0;
+    for col in 0..3 {
+        let thumb = Rect::from_min_size(pos2(grid_left + col as f32 * 36.0, grid_top), vec2(30.0, 26.0));
+        painter.rect_filled(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), if col == 0 { pt.bg_control } else { pt.bg_sunken });
+        if col == 0 {
+            painter.rect_stroke(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), Stroke::new(1.5_f32, pt.accent));
+        } else {
+            painter.rect_stroke(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), Stroke::new(1.0_f32, pt.separator));
+        }
+        let caption = Rect::from_min_size(pos2(thumb.min.x + 3.0, thumb.max.y + 3.0), vec2(20.0, 2.5));
+        painter.rect_filled(caption, 1.0, pt.text_muted.gamma_multiply(0.55));
+    }
+
+    // Footer: preset title, subtitle, and 3 palette swatch dots.
+    let title = if selected { format!("✓ {}", preset.label()) } else { preset.label().to_string() };
+    let title_color = if selected { cur.accent } else { cur.text };
+    painter.text(
+        pos2(rect.min.x + 8.0, preview.max.y + 7.0),
+        Align2::LEFT_TOP,
+        title,
+        FontId::proportional(12.0),
+        title_color,
+    );
+    painter.text(
+        pos2(rect.min.x + 8.0, preview.max.y + 23.0),
+        Align2::LEFT_TOP,
+        preset.subtitle(),
+        FontId::proportional(10.0),
+        cur.text_muted,
+    );
+    let dots = [pt.bg_panel, pt.bg_control, pt.accent];
+    for (i, c) in dots.into_iter().enumerate() {
+        let center = pos2(rect.max.x - 28.0 + i as f32 * 10.0, preview.max.y + 13.0);
+        painter.circle_filled(center, 4.0, c);
+        painter.circle_stroke(center, 4.0, Stroke::new(0.8_f32, cur.outline.gamma_multiply(0.6)));
+    }
+
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hovering_and_clicking_a_theme_preview_card_previews_then_applies_preset() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        app.show_settings = true;
+        app.config.settings_page = SettingsPage::General;
+
+        fn find_text(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == needle => Some(t.pos + t.galley.size() * 0.5),
+                egui::epaint::Shape::Vec(list) => list.iter().find_map(|s| find_text(s, needle)),
+                _ => None,
+            }
+        }
+        let run = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 800.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.settings_window(ctx))
+        };
+        let _ = run(&mut app, Vec::new());
+        let out = run(&mut app, Vec::new());
+        let muji_pos = out
+            .shapes
+            .iter()
+            .find_map(|c| find_text(&c.shape, ThemePreset::MujiWarm.label()))
+            .expect("MujiWarm theme card should be rendered");
+
+        // Hovering previews MujiWarm without overwriting saved config.
+        let _ = run(&mut app, vec![egui::Event::PointerMoved(muji_pos)]);
+        assert_eq!(app.theme_preview, Some(ThemePreset::MujiWarm));
+        assert_eq!(app.config.theme_preset, ThemePreset::ClassicOrange);
+        assert_eq!(app.effective_theme_preset(), ThemePreset::MujiWarm);
+
+        // Moving away clears the preview.
+        let _ = run(&mut app, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
+        assert_eq!(app.theme_preview, None);
+        assert_eq!(app.effective_theme_preset(), ThemePreset::ClassicOrange);
+
+        // Clicking commits MujiWarm into config.
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(muji_pos),
+                egui::Event::PointerButton {
+                    pos: muji_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(muji_pos),
+                egui::Event::PointerButton {
+                    pos: muji_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(app.config.theme_preset, ThemePreset::MujiWarm);
     }
 }

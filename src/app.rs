@@ -23,7 +23,7 @@ mod whisper_ui;
 mod ytdlp_ui;
 
 use crate::{
-    config::{Config, ImportMode, ThemeSetting},
+    config::{Config, ImportMode, ThemePreset, ThemeSetting, UiDensity},
     imaging::{self, color_distance},
     importer::{self, ImportEvent, ImportOptions},
     library::{Library, LibraryLock, Originals},
@@ -1033,13 +1033,15 @@ pub struct App {
     /// A text box had the keyboard at the end of the last frame. egui drops that
     /// focus as soon as Esc arrives, before `handle_keys` can see it was typing.
     typing: bool,
+    /// Temporary theme preset while hovering a preview card in Settings.
+    pub theme_preview: Option<ThemePreset>,
     /// Active keyboard focus item (extends Shift+arrow range from `anchor`).
     caret: Option<String>,
 }
 
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> Self {
-        crate::ui::apply_theme(&cc.egui_ctx);
+        crate::ui::apply_theme(&cc.egui_ctx, ThemePreset::default(), UiDensity::default());
         crate::player::warm_up();
         let mut app = Self::with_config(&cc.egui_ctx, Config::load());
         app.ffmpeg_dir = media::find_ffmpeg_dir(app.config.ffmpeg_dir.as_deref());
@@ -1227,6 +1229,7 @@ impl App {
             chat_keywords_draft: None,
             dialog_focused: false,
             typing: false,
+            theme_preview: None,
             caret: None,
         }
     }
@@ -3215,6 +3218,11 @@ impl App {
         }
     }
 
+    /// Active theme preset (hovered preview in Settings, or saved config).
+    pub fn effective_theme_preset(&self) -> ThemePreset {
+        self.theme_preview.unwrap_or(self.config.theme_preset)
+    }
+
     /// Applies theme and UI scale from the config.
     pub fn apply_settings(&self, ctx: &egui::Context) {
         // Tests make apps with default settings and check Chinese text; the
@@ -3228,7 +3236,7 @@ impl App {
             ThemeSetting::System => egui::ThemePreference::System,
         });
         // Both themes' styles again, so whichever is picked has OrangeLink's colours.
-        crate::ui::apply_theme(ctx);
+        crate::ui::apply_theme(ctx, self.effective_theme_preset(), self.config.ui_density);
         ctx.set_zoom_factor(self.config.ui_scale.clamp(0.6, 2.0));
     }
 
@@ -3621,7 +3629,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame += 1;
         let dark = ctx.style().visuals.dark_mode;
-        crate::ui::set_light_theme(!dark);
+        crate::ui::set_theme_state(self.effective_theme_preset(), !dark);
         // The title bar follows, also when "system" flips with Windows' own setting.
         if self.title_bar_dark != Some(dark) {
             crate::ui::set_title_bar_dark(frame, dark);

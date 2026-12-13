@@ -9,6 +9,68 @@ pub enum ThemeSetting {
     System,
 }
 
+/// Visual style preset paired with `ThemeSetting` (Dark / Light / System).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum ThemePreset {
+    #[default]
+    ClassicOrange,
+    MujiWarm,
+    MatchaStudio,
+    MonochromePro,
+    MistBlue,
+}
+
+impl ThemePreset {
+    pub const ALL: [ThemePreset; 5] = [
+        ThemePreset::ClassicOrange,
+        ThemePreset::MujiWarm,
+        ThemePreset::MatchaStudio,
+        ThemePreset::MonochromePro,
+        ThemePreset::MistBlue,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ThemePreset::ClassicOrange => t!("經典橘色"),
+            ThemePreset::MujiWarm => t!("柔和無印風"),
+            ThemePreset::MatchaStudio => t!("靜謐抹茶"),
+            ThemePreset::MonochromePro => t!("專業暗房"),
+            ThemePreset::MistBlue => t!("晨霧藍"),
+        }
+    }
+
+    pub fn subtitle(self) -> &'static str {
+        match self {
+            ThemePreset::ClassicOrange => t!("中性灰底・品牌暖橘"),
+            ThemePreset::MujiWarm => t!("溫潤紙感・陶土原木"),
+            ThemePreset::MatchaStudio => t!("淡雅灰綠・護眼舒緩"),
+            ThemePreset::MonochromePro => t!("純淨灰階・零色偏"),
+            ThemePreset::MistBlue => t!("清爽霧藍・現代工具"),
+        }
+    }
+}
+
+/// Spacing and padding density for controls and panels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensity {
+    pub const ALL: [UiDensity; 3] = [UiDensity::Compact, UiDensity::Standard, UiDensity::Comfortable];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UiDensity::Compact => t!("緊湊"),
+            UiDensity::Standard => t!("標準"),
+            UiDensity::Comfortable => t!("寬鬆"),
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum ViewMode {
     #[default]
@@ -211,6 +273,8 @@ pub struct Config {
     pub group_by: crate::grouping::GroupBy,
 
     pub theme: ThemeSetting,
+    pub theme_preset: ThemePreset,
+    pub ui_density: UiDensity,
     pub ui_scale: f32,
     /// The interface language; None follows Windows' display language.
     pub language: Option<crate::i18n::Lang>,
@@ -369,6 +433,8 @@ impl Config {
         match page {
             SettingsPage::General => {
                 self.theme = d.theme;
+                self.theme_preset = d.theme_preset;
+                self.ui_density = d.ui_density;
                 self.ui_scale = d.ui_scale;
                 self.language = d.language;
                 self.scroll_smoothness = d.scroll_smoothness;
@@ -491,6 +557,8 @@ impl Default for Config {
             view_mode: ViewMode::Grid,
             group_by: crate::grouping::GroupBy::None,
             theme: ThemeSetting::Dark,
+            theme_preset: ThemePreset::ClassicOrange,
+            ui_density: UiDensity::Standard,
             ui_scale: 1.0,
             language: None,
             import_mode: ImportMode::Ask,
@@ -808,5 +876,17 @@ mod tests {
         let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("config.json")], "no temp file left behind");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn theme_preset_and_density_default_for_old_configs() {
+        let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
+        assert_eq!(old.theme_preset, ThemePreset::ClassicOrange);
+        assert_eq!(old.ui_density, UiDensity::Standard);
+
+        let mut c = Config { theme_preset: ThemePreset::MujiWarm, ui_density: UiDensity::Comfortable, ..Default::default() };
+        c.reset_page(SettingsPage::General);
+        assert_eq!(c.theme_preset, ThemePreset::ClassicOrange);
+        assert_eq!(c.ui_density, UiDensity::Standard);
     }
 }

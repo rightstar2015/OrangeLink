@@ -85,7 +85,7 @@ impl App {
             ViewMode::Grid => self.tiles_ui(ui),
         }
         if self.selected.len() >= 2 && self.viewer.is_none() {
-            self.multi_action_bar(ui.ctx(), panel_rect);
+            let _ = self.multi_action_bar(ui.ctx(), panel_rect);
         }
     }
 
@@ -96,7 +96,7 @@ impl App {
     }
 
     /// Floating pill bar at the bottom-center of the grid when multiple items are selected.
-    fn multi_action_bar(&mut self, ctx: &egui::Context, panel_rect: Rect) {
+    fn multi_action_bar(&mut self, ctx: &egui::Context, panel_rect: Rect) -> Rect {
         let n = self.selected.len();
         let sum = self.multi_summary();
         let ids = &sum.ids;
@@ -104,11 +104,14 @@ impl App {
         let folders = self.with_sidebar_stats(|s| s.folder_flat.clone());
         let t = tokens();
         let pos = pos2(panel_rect.center().x, panel_rect.bottom() - 16.0);
-        egui::Area::new(egui::Id::new("multi-action-bar"))
+        // Keep the floating bar inside the grid panel on narrow windows.
+        let max_w = (panel_rect.width() - 24.0).max(160.0);
+        let area = egui::Area::new(egui::Id::new("multi-action-bar"))
             .order(egui::Order::Foreground)
             .pivot(Align2::CENTER_BOTTOM)
             .fixed_pos(pos)
             .show(ctx, |ui| {
+                ui.set_max_width(max_w);
                 egui::Frame::none()
                     .fill(t.bg_elevated)
                     .stroke(Stroke::new(1.0_f32, accent().gamma_multiply(0.8)))
@@ -116,7 +119,8 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(14.0, 6.0))
                     .shadow(ui.visuals().popup_shadow)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.set_max_width((max_w - 28.0).max(120.0));
+                        ui.horizontal_wrapped(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             ui.label(RichText::new(t!("已選取 {n} 項", n)).strong().color(accent()));
                             ui.separator();
@@ -170,6 +174,7 @@ impl App {
                         });
                     });
             });
+        area.response.rect
     }
 
     fn tiles_ui(&mut self, ui: &mut Ui) {
@@ -1138,5 +1143,38 @@ mod tests {
         app.lib.as_mut().unwrap().touch("a");
         assert!(!std::rc::Rc::ptr_eq(&first, &frame(&mut app)), "a library edit kept the old rows");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_action_bar_wraps_within_narrow_panel() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        app.selected.insert("a".into());
+        app.selected.insert("b".into());
+        let mut measure = |panel_rect: egui::Rect| {
+            let mut bar = egui::Rect::NOTHING;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0))),
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    bar = app.multi_action_bar(ctx, panel_rect);
+                });
+            }
+            bar
+        };
+        let wide_panel = egui::Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(1000.0, 600.0));
+        let wide_bar = measure(wide_panel);
+        assert!(wide_bar.width() < wide_panel.width() - 200.0, "wide bar should stay compact, got {}", wide_bar.width());
+        assert!(wide_bar.height() < 50.0, "wide bar should stay on one row, got {}", wide_bar.height());
+
+        let narrow_panel = egui::Rect::from_min_size(egui::pos2(200.0, 0.0), egui::vec2(280.0, 600.0));
+        let narrow_bar = measure(narrow_panel);
+        assert!(
+            narrow_bar.left() >= narrow_panel.left() && narrow_bar.right() <= narrow_panel.right(),
+            "narrow bar {narrow_bar:?} should stay inside panel {narrow_panel:?}"
+        );
+        assert!(narrow_bar.height() > wide_bar.height(), "narrow bar should wrap onto multiple rows");
     }
 }

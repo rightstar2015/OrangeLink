@@ -924,6 +924,9 @@ pub struct App {
     pub marquee: Option<(egui::Pos2, HashSet<String>)>,
     /// Content-space rects of the cells drawn this frame (all frames of a drag-box).
     pub cell_rects: RefCell<HashMap<String, egui::Rect>>,
+    /// Last measured height of the floating multi-selection action bar, so
+    /// grid scrolling leaves enough room when it wraps onto multiple rows.
+    pub action_bar_h: Cell<f32>,
     /// Screen position of the scrolled content's origin, set while drawing cells.
     pub cell_origin: Cell<egui::Pos2>,
     hover_since: (Option<String>, f64),
@@ -1168,6 +1171,7 @@ impl App {
             toolbar_after_search_w: 0.0,
             marquee: None,
             cell_rects: RefCell::new(HashMap::new()),
+            action_bar_h: Cell::new(0.0),
             cell_origin: Cell::new(egui::Pos2::ZERO),
             hover_since: (None, 0.0),
             preview: None,

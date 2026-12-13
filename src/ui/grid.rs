@@ -183,9 +183,13 @@ impl App {
     }
 
     /// Room under the last row for the bar of a multiple selection, so it
-    /// doesn't cover the last items.
+    /// doesn't cover the last items even when wrapped onto multiple rows.
     pub(crate) fn action_bar_room(&self) -> f32 {
-        if self.selected.len() >= 2 && self.viewer.is_none() { 64.0 } else { 0.0 }
+        if self.selected.len() >= 2 && self.viewer.is_none() {
+            (self.action_bar_h.get() + 28.0).max(64.0)
+        } else {
+            0.0
+        }
     }
 
     /// Floating pill bar at the bottom-center of the grid when multiple items are selected.
@@ -251,6 +255,18 @@ impl App {
                             if ui.button(t!("F2 改名")).on_hover_text(t!("批次重新命名")).clicked() {
                                 self.act(Action::BatchRename(ids.clone()));
                             }
+                            if !in_trash {
+                                ui.menu_button(t!("匯出"), |ui| {
+                                    if ui.button(t!("匯出檔案…")).clicked() {
+                                        self.act(Action::ExportSelected);
+                                        ui.close_menu();
+                                    }
+                                    if ui.button(t!("Premiere 用 XML（{n} 個）…", n)).clicked() {
+                                        self.act(Action::ExportPremiereXmlFor(ids.clone()));
+                                        ui.close_menu();
+                                    }
+                                });
+                            }
                             if in_trash {
                                 if ui.button(t!("還原")).clicked() {
                                     self.act(Action::RestoreSelected);
@@ -267,6 +283,7 @@ impl App {
                         });
                     });
             });
+        self.action_bar_h.set(area.response.rect.height());
         area.response.rect
     }
 
@@ -1269,6 +1286,12 @@ mod tests {
             "narrow bar {narrow_bar:?} should stay inside panel {narrow_panel:?}"
         );
         assert!(narrow_bar.height() > wide_bar.height(), "narrow bar should wrap onto multiple rows");
+        assert!(
+            app.action_bar_room() >= narrow_bar.height() + 20.0,
+            "action_bar_room ({}) should grow with wrapped bar height ({})",
+            app.action_bar_room(),
+            narrow_bar.height()
+        );
     }
 
     #[test]

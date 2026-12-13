@@ -246,11 +246,15 @@ fn nav_row_ex(
         painter.circle_filled(rect.left_center() + vec2(text_x + 5.0, 0.0), 4.5, c);
         text_x += 16.0;
     }
-    let count_str = count.map(|n| n.to_string());
-    let right_pad = match &count_str {
-        Some(s) => (s.len() as f32 * 7.5 + 16.0).max(32.0),
-        None => 8.0,
-    };
+    let count_galley = count.map(|n| {
+        painter.layout_no_wrap(
+            n.to_string(),
+            FontId::proportional(11.0),
+            if selected { accent() } else { v.weak_text_color() },
+        )
+    });
+    let pill_w = count_galley.as_ref().map_or(0.0, |g| (g.size().x + 10.0).max(20.0));
+    let right_pad = if pill_w > 0.0 { pill_w + 12.0 } else { 8.0 };
     let label_rect = Rect::from_min_max(rect.min + vec2(text_x, 0.0), rect.max - vec2(right_pad, 0.0));
     painter.with_clip_rect(label_rect).text(
         label_rect.left_center(),
@@ -259,31 +263,50 @@ fn nav_row_ex(
         FontId::proportional(13.5),
         color,
     );
-    if let Some(s) = count_str {
-        painter.text(
-            rect.right_center() - vec2(8.0, 0.0),
-            Align2::RIGHT_CENTER,
-            s,
-            FontId::proportional(11.5),
-            if selected { accent() } else { v.weak_text_color() },
+    if let Some(galley) = count_galley {
+        let pill_rect = Rect::from_center_size(
+            pos2(rect.max.x - 6.0 - pill_w * 0.5, rect.center().y),
+            vec2(pill_w, 16.0),
         );
+        let pill_bg = if selected {
+            t.accent_soft
+        } else {
+            t.bg_control.gamma_multiply(0.55)
+        };
+        painter.rect_filled(pill_rect, 8.0, pill_bg);
+        let text_pos = pill_rect.center() - galley.size() * 0.5;
+        painter.galley(text_pos, galley, if selected { accent() } else { v.weak_text_color() });
     }
     resp
 }
 
-/// A section's title: a click on it folds the section. `add` is the tooltip of
-/// a ＋ button at the right, when the section has one. Returns (fold, add).
+/// A section's title: clicking anywhere along the header row folds the section.
+/// `add` is the tooltip of a ＋ button at the right, when the section has one.
+/// Returns (fold, add).
 fn section_header(ui: &mut Ui, title: &str, open: bool, add: Option<&str>) -> (bool, bool) {
     let (mut fold, mut added) = (false, false);
     ui.add_space(10.0);
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let add_reserve = if add.is_some() { 26.0 } else { 0.0 };
+        let row_w = (ui.available_width() - add_reserve).max(40.0);
+        let (rect, resp) = ui.allocate_exact_size(vec2(row_w, 22.0), Sense::click());
+        let v = ui.visuals();
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, rounding(), v.widgets.hovered.weak_bg_fill);
+        }
         let arrow = if open { Arrow::Open } else { Arrow::Closed };
-        let (arrow_rect, arrow_resp) = ui.allocate_exact_size(vec2(12.0, 16.0), Sense::click());
-        paint_arrow(ui.painter(), arrow_rect.center(), arrow, ui.visuals().weak_text_color());
-        let text = RichText::new(title).small().strong().weak();
-        let label_resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+        let arrow_color = if resp.hovered() { v.text_color() } else { v.weak_text_color() };
+        paint_arrow(ui.painter(), pos2(rect.min.x + 8.0, rect.center().y), arrow, arrow_color);
+        ui.painter().text(
+            pos2(rect.min.x + 18.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            FontId::proportional(11.5),
+            if resp.hovered() { v.text_color() } else { v.weak_text_color() },
+        );
         let tip = if open { t!("收合") } else { t!("展開") };
-        fold = arrow_resp.on_hover_text(tip).clicked() || label_resp.on_hover_text(tip).clicked();
+        fold = resp.on_hover_text(tip).clicked();
         if let Some(tip) = add {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 added = ui.small_button(t!("＋")).on_hover_text(tip).clicked();

@@ -568,4 +568,55 @@ mod tests {
         assert_eq!(folders_named(&flat, "bgm"), Some(vec![("4".into(), "BGM".into())]), "any case");
         assert_eq!(folders_named(&flat, "沒有"), Some(vec![]));
     }
+
+    #[test]
+    fn clicking_empty_space_on_section_header_toggles_fold() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let mut click_at = pos2(0.0, 0.0);
+        let run = |events: Vec<egui::Event>, out_pos: &mut egui::Pos2| {
+            let mut folded = false;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(260.0, 200.0))),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                egui::SidePanel::left("test-side").exact_width(220.0).show(ctx, |ui| {
+                    let top = ui.cursor().top() + 10.0;
+                    let (f, _) = section_header(ui, "資料夾", true, Some("新增資料夾"));
+                    folded = f;
+                    // Aim well to the right of the short label, but left of the ＋ button.
+                    *out_pos = pos2(ui.min_rect().left() + 140.0, top + 11.0);
+                });
+            });
+            folded
+        };
+        let _ = run(Vec::new(), &mut click_at);
+        let _ = run(
+            vec![
+                egui::Event::PointerMoved(click_at),
+                egui::Event::PointerButton {
+                    pos: click_at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut click_at,
+        );
+        let folded = run(
+            vec![
+                egui::Event::PointerMoved(click_at),
+                egui::Event::PointerButton {
+                    pos: click_at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut click_at,
+        );
+        assert!(folded, "clicking blank space along the section header row should fold it");
+    }
 }

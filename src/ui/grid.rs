@@ -8,7 +8,98 @@ use cell::{paint_group_header, GROUP_HEADER_H};
 /// height, and the group whose header it is instead.
 use crate::app::JustifiedRow;
 
+/// Folder chain from root ancestor down to `id` (guards against cycles).
+fn folder_trail(lib: &Library, id: &str) -> Vec<(String, String)> {
+    let mut chain = Vec::new();
+    let mut cur = Some(id);
+    let mut seen = std::collections::HashSet::new();
+    while let Some(fid) = cur {
+        if !seen.insert(fid) {
+            break;
+        }
+        let Some(f) = lib.meta.folders.iter().find(|f| f.id == fid) else { break };
+        chain.push((f.id.clone(), f.name.clone()));
+        cur = f.parent.as_deref();
+    }
+    chain.reverse();
+    chain
+}
+
 impl App {
+    /// Breadcrumb bar above the grid when viewing a folder, smart folder, kind, or special view.
+    fn view_header_bar(&mut self, ui: &mut Ui) {
+        if self.searching_everywhere() || matches!(self.view, View::All | View::Ids { .. }) {
+            return;
+        }
+        let n = self.visible.len();
+        let t = tokens();
+        egui::Frame::none()
+            .fill(t.bg_faint)
+            .rounding(rounding())
+            .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    if ui.add(egui::Button::new(RichText::new(t!("🖼  全部")).small().color(t.text_muted)).frame(false)).clicked() {
+                        self.act(Action::SetView(View::All));
+                    }
+                    let sep = |ui: &mut Ui| {
+                        ui.label(RichText::new("›").small().weak());
+                    };
+                    match self.view.clone() {
+                        View::Folder(id) => {
+                            let trail = self.lib.as_ref().map(|l| folder_trail(l, &id)).unwrap_or_default();
+                            let last = trail.len().saturating_sub(1);
+                            for (i, (fid, name)) in trail.into_iter().enumerate() {
+                                sep(ui);
+                                if i == last {
+                                    ui.label(RichText::new(format!("📁 {name}")).small().strong().color(accent()));
+                                } else if ui.add(egui::Button::new(RichText::new(format!("📁 {name}")).small().color(t.text_muted)).frame(false)).clicked() {
+                                    self.act(Action::SetView(View::Folder(fid)));
+                                }
+                            }
+                        }
+                        View::Smart(id) => {
+                            let (group_name, name) = self
+                                .lib
+                                .as_ref()
+                                .and_then(|l| {
+                                    let s = l.smart_folder(&id)?;
+                                    let g = s.parent.as_deref().and_then(|p| l.smart_folder(p)).map(|g| g.name.clone());
+                                    Some((g, s.name.clone()))
+                                })
+                                .unwrap_or((None, String::new()));
+                            if let Some(g) = group_name {
+                                sep(ui);
+                                ui.label(RichText::new(g).small().weak());
+                            }
+                            sep(ui);
+                            ui.label(RichText::new(format!("✨ {name}")).small().strong().color(accent()));
+                        }
+                        View::Kind(k) => {
+                            sep(ui);
+                            ui.label(RichText::new(format!("{} {}", k.icon(), k.label())).small().strong().color(accent()));
+                        }
+                        View::Uncategorized => {
+                            sep(ui);
+                            ui.label(RichText::new(t!("📥  未分類")).small().strong().color(accent()));
+                        }
+                        View::Untagged => {
+                            sep(ui);
+                            ui.label(RichText::new(t!("🏷  未標籤")).small().strong().color(accent()));
+                        }
+                        View::Trash => {
+                            sep(ui);
+                            ui.label(RichText::new(t!("🗑  垃圾桶")).small().strong().color(accent()));
+                        }
+                        View::All | View::Ids { .. } => {}
+                    }
+                    ui.label(RichText::new(format!("({n})")).small().weak());
+                });
+            });
+        ui.add_space(4.0);
+    }
+
     /// Above similarity and duplicate results: the count, the threshold, search
     /// again, and per group keep one or merge into one.
     fn results_bar(&mut self, ui: &mut Ui, label: &str, source: &crate::app::IdsSource, grouped: bool) {
@@ -72,6 +163,8 @@ impl App {
         if self.searching_everywhere() {
             ui.label(RichText::new(t!("在全部素材中搜尋（{n} 個）", n = self.visible.len())).small().color(accent()));
             ui.add_space(4.0);
+        } else {
+            self.view_header_bar(ui);
         }
         if self.ffmpeg_dir.is_none() && !self.config.ffmpeg_hint_dismissed {
             self.ffmpeg_bar(ui);
@@ -1176,5 +1269,22 @@ mod tests {
             "narrow bar {narrow_bar:?} should stay inside panel {narrow_panel:?}"
         );
         assert!(narrow_bar.height() > wide_bar.height(), "narrow bar should wrap onto multiple rows");
+    }
+
+    #[test]
+    fn folder_breadcrumb_trail_lists_ancestors_from_root_to_leaf() {
+        let root = std::env::temp_dir().join(format!("orangelink-breadcrumb-{}", crate::model::new_id()));
+        let mut lib = crate::library::Library::create(&root).unwrap();
+        let p1 = lib.add_folder("專案", None);
+        let p2 = lib.add_folder("角色", Some(p1.clone()));
+        let p3 = lib.add_folder("立繪", Some(p2.clone()));
+        let trail = super::folder_trail(&lib, &p3);
+        let names: Vec<&str> = trail.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(names, vec!["專案", "角色", "立繪"]);
+        assert_eq!(trail[0].0, p1);
+        assert_eq!(trail[1].0, p2);
+        assert_eq!(trail[2].0, p3);
+        drop(lib);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

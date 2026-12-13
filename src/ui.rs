@@ -382,10 +382,25 @@ impl App {
         });
     }
 
+    fn status_count_label(&self, total: usize) -> String {
+        let shown = self.visible.len();
+        let narrowed = self.view != View::Trash
+            && total > 0
+            && shown < total
+            && (!self.search.trim().is_empty() || self.has_filters() || self.view != View::All);
+        if narrowed {
+            t!("顯示 {shown} / 共 {total} 個項目", shown, total)
+        } else {
+            t!("{n} 個項目", n = shown)
+        }
+    }
+
     pub fn status_bar(&mut self, ctx: &egui::Context) {
+        let total = self.with_sidebar_stats(|s| s.total);
+        let count_text = self.status_count_label(total);
         egui::TopBottomPanel::bottom("status").show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(t!("{n} 個項目", n = self.visible.len())).small());
+                ui.label(RichText::new(count_text).small());
                 if !self.selected.is_empty() {
                     ui.label(RichText::new(t!("已選取 {n}", n = self.selected.len())).small().color(accent()));
                 }
@@ -415,6 +430,17 @@ impl App {
                     _ => {}
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let is_dark = ui.visuals().dark_mode;
+                    let icon = if is_dark { "🌙" } else { "☀" };
+                    if ui
+                        .add(egui::Button::new(RichText::new(icon).small()).frame(false))
+                        .on_hover_text(t!("切換深色／淺色模式"))
+                        .clicked()
+                    {
+                        self.config.theme = if is_dark { ThemeSetting::Light } else { ThemeSetting::Dark };
+                        self.apply_settings(ctx);
+                        self.config.save();
+                    }
                     self.status_badges(ui);
                     if self.mcp.is_running() {
                         let r = ui
@@ -1214,5 +1240,23 @@ impl App {
             };
             painter.text(screen.center() + vec2(0.0, 24.0), Align2::CENTER_CENTER, sub, FontId::proportional(14.0), tokens().text_muted);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_bar_shows_filtered_ratio_when_narrowed() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_config(&ctx, crate::config::Config::default());
+        app.visible = vec!["a".into(), "b".into()];
+        assert_eq!(app.status_count_label(2), t!("{n} 個項目", n = 2));
+        app.search = "cat".into();
+        assert_eq!(app.status_count_label(10), t!("顯示 {shown} / 共 {total} 個項目", shown = 2, total = 10));
+        // Trash has its own pool, so it never compares against active total.
+        app.view = View::Trash;
+        assert_eq!(app.status_count_label(10), t!("{n} 個項目", n = 2));
     }
 }

@@ -1529,5 +1529,7 @@
  "風格主題": "Theme Style",
  "滑鼠移到卡片可即時預覽，點擊套用": "Hover a card to preview live, click to apply",
  "介面密度 緊湊 標準 寬鬆 間距": "density compact standard comfortable spacing",
- "介面密度": "UI Density"
+ "介面密度": "UI Density",
+ "顯示 {shown} / 共 {total} 個項目": "Showing {shown} of {total} items",
+ "切換深色／淺色模式": "Switch dark / light mode"
 }

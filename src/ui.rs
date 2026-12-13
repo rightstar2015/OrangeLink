@@ -231,14 +231,14 @@ fn nav_row_ex(
         || resp.dnd_hover_payload::<DragFolder>().is_some()
         || resp.dnd_hover_payload::<DragSmart>().is_some();
     if selected {
-        painter.rect_filled(rect, ROUNDING, t.accent_soft);
+        painter.rect_filled(rect, rounding(), t.accent_soft);
         let bar = Rect::from_min_max(rect.min + vec2(0.0, 4.0), pos2(rect.min.x + 2.5, rect.max.y - 4.0));
         painter.rect_filled(bar, 1.5, accent());
     } else if resp.hovered() || drop_hover {
-        painter.rect_filled(rect, ROUNDING, v.widgets.hovered.weak_bg_fill);
+        painter.rect_filled(rect, rounding(), v.widgets.hovered.weak_bg_fill);
     }
     if drop_hover {
-        painter.rect_stroke(rect, ROUNDING, Stroke::new(1.5_f32, accent()));
+        painter.rect_stroke(rect, rounding(), Stroke::new(1.5_f32, accent()));
     }
     let color = if selected { accent() } else { v.text_color() };
     let mut text_x = 10.0 + indent;
@@ -1043,7 +1043,7 @@ impl App {
                     egui::Frame::none()
                         .fill(tokens().bg_elevated)
                         .stroke(Stroke::new(1.0_f32, tokens().separator))
-                        .rounding(ROUNDING)
+                        .rounding(rounding())
                         .inner_margin(egui::Margin::symmetric(8.0, 6.0))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1158,7 +1158,7 @@ impl App {
             if let Some(pos) = ctx.pointer_latest_pos() {
                 let galley = painter.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
                 let rect = Rect::from_min_size(pos + vec2(14.0, 14.0), galley.size() + vec2(16.0, 8.0));
-                painter.rect_filled(rect, ROUNDING, accent());
+                painter.rect_filled(rect, rounding(), accent());
                 painter.galley(rect.min + vec2(8.0, 4.0), galley, Color32::WHITE);
             }
         };

@@ -391,8 +391,9 @@ const MIST_LIGHT: Tokens = Tokens {
     menu_rounding: 7.0,
 };
 
-/// Default corner radius used by legacy callers before per-preset tokens.
-pub(crate) const ROUNDING: f32 = 4.0;
+pub(crate) fn rounding() -> f32 {
+    tokens().rounding
+}
 
 /// Type sizes (points). CJK glyphs need a little more than egui's defaults to stay legible small.
 const TEXT_SMALL: f32 = 11.2;
@@ -699,5 +700,12 @@ mod tests {
         apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Comfortable);
         let comfortable = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
         assert!(comfortable.x > compact.x && comfortable.y > compact.y);
+
+        set_theme_state(ThemePreset::MujiWarm, true);
+        let muji_r = rounding();
+        set_theme_state(ThemePreset::MonochromePro, true);
+        let mono_r = rounding();
+        assert!(muji_r > mono_r, "MujiWarm should have rounder corners than MonochromePro ({muji_r} vs {mono_r})");
+        set_theme_state(ThemePreset::ClassicOrange, false);
     }
 }

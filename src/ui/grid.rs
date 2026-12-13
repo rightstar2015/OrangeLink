@@ -300,7 +300,7 @@ impl App {
 
     /// A bar over the grid while FFmpeg is missing, until closed.
     fn ffmpeg_bar(&mut self, ui: &mut Ui) {
-        egui::Frame::none().fill(warning().gamma_multiply(0.15)).rounding(ROUNDING).inner_margin(egui::Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
+        egui::Frame::none().fill(warning().gamma_multiply(0.15)).rounding(rounding()).inner_margin(egui::Margin::symmetric(10.0, 6.0)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let what = if cfg!(windows) && self.config.play_engine != crate::config::PlayEngine::Ffmpeg {
                     t!("影片縮圖、片段輸出和 Windows 無法播放的格式需要 FFmpeg")
@@ -698,7 +698,7 @@ impl App {
         let img_rect = Rect::from_min_max(rect.min, rect.max - vec2(0.0, label_h));
         let v = ui.visuals();
         let painter = ui.painter();
-        painter.rect_filled(img_rect, ROUNDING, v.extreme_bg_color);
+        painter.rect_filled(img_rect, rounding(), v.extreme_bg_color);
         let previewing = self.preview_tex(&it.id);
         match previewing.or_else(|| self.thumb_tex(&it.id)) {
             Some((tex, size)) => {

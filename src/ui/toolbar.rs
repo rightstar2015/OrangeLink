@@ -489,7 +489,7 @@ impl App {
         ui.add_space(2.0);
         egui::Frame::none()
             .fill(tokens().bg_faint)
-            .rounding(ROUNDING)
+            .rounding(rounding())
             .inner_margin(egui::Margin::symmetric(8.0, 4.0))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {

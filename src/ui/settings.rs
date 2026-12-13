@@ -778,7 +778,7 @@ impl App {
         for entry in &mut self.config.extensions {
             let Some(found) = self.ext.list.iter().find(|i| i.dir == entry.dir) else { continue };
             ui.add_space(8.0);
-            egui::Frame::none().fill(t.bg_elevated).stroke(Stroke::new(1.0_f32, t.separator)).rounding(ROUNDING).inner_margin(8.0).show(ui, |ui| {
+            egui::Frame::none().fill(t.bg_elevated).stroke(Stroke::new(1.0_f32, t.separator)).rounding(rounding()).inner_margin(8.0).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let folder = entry.dir.file_name().map_or_else(|| entry.dir.display().to_string(), |n| n.to_string_lossy().to_string());
                 match &found.manifest {

@@ -398,12 +398,12 @@ impl App {
                 ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
                 for (rid, rname, kind, thumb) in &related {
                     let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::click());
-                    ui.painter().rect_filled(rect, ROUNDING, ui.visuals().extreme_bg_color);
+                    ui.painter().rect_filled(rect, rounding(), ui.visuals().extreme_bg_color);
                     if let Some((tex, size)) = *thumb {
                         ui.painter().image(tex, fit_rect(rect.shrink(2.0), size), UV, Color32::WHITE);
                     }
                     if resp.hovered() {
-                        ui.painter().rect_stroke(rect, ROUNDING, Stroke::new(2.0_f32, accent()));
+                        ui.painter().rect_stroke(rect, rounding(), Stroke::new(2.0_f32, accent()));
                     }
                     let resp = resp.on_hover_text(t!("{rname}（{kind}）\n點一下前往；右鍵解除關聯", rname, kind));
                     if resp.clicked() {
@@ -425,9 +425,9 @@ impl App {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for p in &it.palette {
                     let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                    ui.painter().rect_filled(rect, ROUNDING, rgb(p.rgb));
+                    ui.painter().rect_filled(rect, rounding(), rgb(p.rgb));
                     if resp.hovered() {
-                        ui.painter().rect_stroke(rect, ROUNDING, Stroke::new(2.0_f32, tokens().text));
+                        ui.painter().rect_stroke(rect, rounding(), Stroke::new(2.0_f32, tokens().text));
                     }
                     let hex = format!("#{:02X}{:02X}{:02X}", p.rgb[0], p.rgb[1], p.rgb[2]);
                     if resp.on_hover_text(format!("{hex}  {:.0}%", p.ratio * 100.0)).clicked() {
@@ -445,7 +445,7 @@ impl App {
             } else {
                 text.clone()
             };
-            egui::Frame::none().fill(ui.visuals().extreme_bg_color).rounding(ROUNDING).inner_margin(6.0).show(ui, |ui| {
+            egui::Frame::none().fill(ui.visuals().extreme_bg_color).rounding(rounding()).inner_margin(6.0).show(ui, |ui| {
                 ScrollArea::vertical().id_salt("text-preview").max_height(180.0).show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(shown).small()).wrap());
                 });
@@ -550,7 +550,7 @@ impl App {
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             for id in ids.iter().take(9) {
                 let (rect, _) = ui.allocate_exact_size(vec2(cell, cell), Sense::hover());
-                ui.painter().rect_filled(rect, ROUNDING, ui.visuals().extreme_bg_color);
+                ui.painter().rect_filled(rect, rounding(), ui.visuals().extreme_bg_color);
                 if let Some((tex, size)) = self.thumb_tex(id) {
                     ui.painter().image(tex, fit_rect(rect.shrink(2.0), size), UV, Color32::WHITE);
                 }

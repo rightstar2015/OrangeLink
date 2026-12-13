@@ -403,7 +403,7 @@ pub fn candidates_ui(app: &mut App, ui: &mut egui::Ui, id: &str) {
     egui::Frame::none()
         .fill(t.bg_elevated)
         .stroke(Stroke::new(1.0_f32, t.separator))
-        .rounding(crate::ui::ROUNDING)
+        .rounding(crate::ui::rounding())
         .inner_margin(10.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

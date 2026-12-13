@@ -937,7 +937,7 @@ impl App {
             let show = |m: Option<f64>| m.map(fmt_precise).unwrap_or_else(|| "—".to_string());
             egui::Frame::none()
                 .fill(tokens().accent_soft)
-                .rounding(ROUNDING)
+                .rounding(rounding())
                 .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                 .show(ui, |ui| {
                     ui.label(RichText::new(t!("入點 {mark_in}   →   出點 {mark_out}", mark_in = show(self.mark.0), mark_out = show(self.mark.1))).small().color(accent()));
@@ -974,7 +974,7 @@ impl App {
             egui::Frame::none()
                 .fill(tokens().bg_elevated)
                 .stroke(Stroke::new(1.0_f32, tokens().separator))
-                .rounding(ROUNDING)
+                .rounding(rounding())
                 .inner_margin(12.0)
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
@@ -1049,13 +1049,13 @@ impl App {
                 } else {
                     tokens().bg_elevated
                 };
-                ui.painter().rect_filled(rect, ROUNDING, fill);
+                ui.painter().rect_filled(rect, rounding(), fill);
                 if selected {
-                    ui.painter().rect_stroke(rect, ROUNDING, Stroke::new(1.0_f32, accent().gamma_multiply(0.8)));
+                    ui.painter().rect_stroke(rect, rounding(), Stroke::new(1.0_f32, accent().gamma_multiply(0.8)));
                 } else if candidate {
                     dashed_rect(ui.painter(), rect.shrink(0.5), Stroke::new(1.0_f32, ui.visuals().weak_text_color()));
                 } else {
-                    ui.painter().rect_stroke(rect, ROUNDING, Stroke::new(1.0_f32, tokens().separator));
+                    ui.painter().rect_stroke(rect, rounding(), Stroke::new(1.0_f32, tokens().separator));
                 }
                 if selected || active {
                     let bar = Rect::from_min_max(rect.min + vec2(0.0, 5.0), pos2(rect.min.x + 2.5, rect.max.y - 5.0));
@@ -1209,7 +1209,7 @@ impl App {
                 egui::Frame::none()
                     .fill(tokens().bg_elevated)
                     .stroke(Stroke::new(1.0_f32, tokens().separator))
-                    .rounding(ROUNDING)
+                    .rounding(rounding())
                     .inner_margin(12.0)
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
@@ -1380,7 +1380,7 @@ impl App {
 
 /// 尋找與取代 and moving every line earlier or later.
 fn proofreading_tools(ui: &mut Ui, e: &mut crate::app::subtitle_edit::SubEdit, edits: &mut Vec<CueEdit>) {
-    egui::Frame::none().fill(tokens().bg_elevated).rounding(ROUNDING).inner_margin(8.0).show(ui, |ui| {
+    egui::Frame::none().fill(tokens().bg_elevated).rounding(rounding()).inner_margin(8.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         egui::Grid::new("sub-tools").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
             ui.label(RichText::new(t!("尋找")).small());
@@ -1416,7 +1416,7 @@ fn picked_lines_editor(ui: &mut Ui, subs: &mut crate::app::Subtitles, (a, b): (u
     egui::Frame::none()
         .fill(tokens().bg_elevated)
         .stroke(Stroke::new(1.0_f32, accent()))
-        .rounding(ROUNDING)
+        .rounding(rounding())
         .inner_margin(8.0)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());

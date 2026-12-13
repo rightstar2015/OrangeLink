@@ -45,6 +45,10 @@ pub fn format_groups<'a>(items: impl Iterator<Item = &'a Item>) -> FormatGroups 
 const RECENT_SEARCHES: usize = 10;
 const PINNED_SEARCHES: usize = 30;
 
+/// Minimum and maximum width of the toolbar search box.
+const SEARCH_MIN_W: f32 = 150.0;
+const SEARCH_MAX_W: f32 = 400.0;
+
 impl App {
     /// Puts a search at the top of the recent list (pinned ones stay where they are).
     pub fn remember_search(&mut self, q: &str) {
@@ -192,7 +196,19 @@ impl App {
         cache.1.clone()
     }
 
-    pub(super) fn toolbar_left(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+    /// Width of the search box from the remaining horizontal space and the
+    /// measured widths of the controls that follow it.
+    fn search_box_width(&self, avail: f32, one_row: bool) -> f32 {
+        let reserve = if one_row {
+            self.toolbar_after_search_w + self.toolbar_w.1 + 24.0
+        } else {
+            self.toolbar_after_search_w + 8.0
+        };
+        (avail - reserve).clamp(SEARCH_MIN_W, SEARCH_MAX_W)
+    }
+
+    pub(super) fn toolbar_left(&mut self, ui: &mut Ui, ctx: &egui::Context, one_row: bool) -> Option<f32> {
+        let start = ui.cursor().min;
         if ui.add_enabled(self.history.can_go_back(), egui::Button::new("←").frame(false)).on_hover_text(t!("上一個檢視（Alt + ←、滑鼠側鍵）")).clicked() {
             self.act(Action::NavBack);
         }
@@ -234,12 +250,13 @@ impl App {
             ui.label(RichText::new(t!("也可以直接把檔案拖進視窗")).small().weak());
         });
 
+        let search_w = self.search_box_width(ui.available_width(), one_row);
         let search = ui.add(
             TextEdit::singleline(&mut self.search)
                 .hint_text(t!("🔍 搜尋名稱、標籤、字幕…（如 ext:png rating:4）"))
-                // Grows with the window, leaving room for the filter and the right side.
-                .desired_width((ui.available_width() - 620.0).clamp(150.0, 400.0)),
+                .desired_width(search_w),
         );
+        let search_rect_w = search.rect.width();
         let search = if search.has_focus() {
             search
         } else {
@@ -267,6 +284,7 @@ impl App {
                 self.send_back(ctx);
             }
         }
+        let after_start = ui.cursor().min;
         if !self.search.is_empty() && ui.small_button("✖").on_hover_text(t!("清除搜尋")).clicked() {
             self.search.clear();
         }
@@ -300,6 +318,15 @@ impl App {
         }
         if self.filter_open {
             self.filter_popover(ctx, button.rect);
+        }
+        let end = ui.cursor().min;
+        if (end.y - after_start.y).abs() <= 1.0 {
+            self.toolbar_after_search_w = (end.x - after_start.x).max(0.0);
+        }
+        if (end.y - start.y).abs() <= 1.0 {
+            Some(((end.x - start.x) - search_rect_w + SEARCH_MIN_W).max(0.0))
+        } else {
+            None
         }
     }
 
@@ -631,6 +658,57 @@ mod tests {
                 (MediaKind::Video, vec![("mp4".to_string(), 1)]),
             ],
             "the trash does not count"
+        );
+    }
+
+    #[test]
+    fn search_box_width_adapts_to_measured_toolbar_controls() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        let run = |app: &mut crate::app::App, width: f32| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(width, 600.0))),
+                ..Default::default()
+            };
+            let mut panel_h = 0.0;
+            let _ = ctx.run(input, |ctx| {
+                app.top_bar(ctx);
+                panel_h = ctx.available_rect().top();
+            });
+            panel_h
+        };
+        // Settle the measured widths in View::All.
+        for _ in 0..4 {
+            run(&mut app, 1000.0);
+        }
+        let all_right = app.toolbar_w.1;
+        let all_after = app.toolbar_after_search_w;
+        assert!(all_right > 100.0 && all_right < 600.0, "right toolbar width should be measured, got {all_right}");
+        assert!(all_after > 50.0 && all_after < 400.0, "after-search width should be measured, got {all_after}");
+        let all_search_w = app.search_box_width(850.0, true);
+
+        // Switching to Trash adds the "清空垃圾桶" button to the right group,
+        // increasing the measured right width so the search box yields room.
+        app.view = View::Trash;
+        for _ in 0..4 {
+            run(&mut app, 1000.0);
+        }
+        assert!(
+            app.toolbar_w.1 > all_right + 20.0,
+            "trash view should increase measured right width: {all_right} -> {}",
+            app.toolbar_w.1
+        );
+        let trash_search_w = app.search_box_width(850.0, true);
+        assert!(
+            trash_search_w < all_search_w - 20.0,
+            "search box should shrink when right controls grow: {all_search_w} -> {trash_search_w}"
+        );
+        // When the toolbar splits into two rows, the right group is on row 2,
+        // so the search box only reserves space for the controls after it.
+        let two_row_search_w = app.search_box_width(500.0, false);
+        assert!(
+            two_row_search_w > app.search_box_width(500.0, true),
+            "two-row mode should not subtract the right toolbar width"
         );
     }
 }

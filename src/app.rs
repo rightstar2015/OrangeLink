@@ -913,9 +913,12 @@ pub struct App {
     pub player: Option<crate::player::Player>,
     /// Item under the cursor this frame (set while drawing).
     pub hover_now: Cell<Option<String>>,
-    /// Natural widths of the toolbar's left and right groups (last frame), used to
-    /// decide whether they fit on one row.
+    /// Minimum left width (with the search box at its minimum) and right width
+    /// of the toolbar (last frame), used to decide whether they fit on one row.
     pub toolbar_w: (f32, f32),
+    /// Width of the items to the right of the search box inside `toolbar_left`
+    /// (last frame), used to size the search box without a hardcoded reserve.
+    pub toolbar_after_search_w: f32,
     /// Drag-box selection: start point in content coordinates, and the selection
     /// kept underneath it (Ctrl/Shift add to the existing selection).
     pub marquee: Option<(egui::Pos2, HashSet<String>)>,
@@ -1160,6 +1163,7 @@ impl App {
             player: None,
             hover_now: Cell::new(None),
             toolbar_w: (0.0, 0.0),
+            toolbar_after_search_w: 0.0,
             marquee: None,
             cell_rects: RefCell::new(HashMap::new()),
             cell_origin: Cell::new(egui::Pos2::ZERO),

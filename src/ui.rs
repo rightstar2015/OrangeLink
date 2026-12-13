@@ -326,27 +326,31 @@ impl App {
             ui.add_space(4.0);
             // One row when both groups fit; otherwise the view controls move to a
             // second, right-aligned row so nothing overlaps on narrow windows.
+            let prev = (self.toolbar_w, self.toolbar_after_search_w);
             let (left_w, right_w) = self.toolbar_w;
             let one_row = ui.available_width() >= left_w + right_w + 24.0;
             let row_h = ui.spacing().interact_size.y + 6.0;
             if one_row {
                 ui.horizontal(|ui| {
-                    let l = ui.horizontal(|ui| self.toolbar_left(ui, ctx)).response.rect.width();
+                    let l = ui.horizontal(|ui| self.toolbar_left(ui, ctx, true));
                     let r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.toolbar_right(ui));
-                    self.toolbar_w = (l, r.response.rect.width());
+                    self.toolbar_w = (l.inner.unwrap_or(l.response.rect.width()), r.response.rect.width());
                 });
             } else {
-                let l = ui.horizontal_wrapped(|ui| self.toolbar_left(ui, ctx)).response.rect;
+                let l = ui.horizontal_wrapped(|ui| self.toolbar_left(ui, ctx, false));
                 // A wrapped row is as wide as the window; only trust unwrapped widths.
-                if l.height() <= row_h {
-                    self.toolbar_w.0 = l.width();
+                if l.response.rect.height() <= row_h {
+                    self.toolbar_w.0 = l.inner.unwrap_or(l.response.rect.width());
                 }
                 ui.horizontal(|ui| {
                     let r = ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.toolbar_right(ui));
                     self.toolbar_w.1 = r.response.rect.width();
                 });
             }
-            if one_row != (ui.available_width() >= self.toolbar_w.0 + self.toolbar_w.1 + 24.0) {
+            let measured_changed = (prev.0.0 - self.toolbar_w.0).abs() > 0.5
+                || (prev.0.1 - self.toolbar_w.1).abs() > 0.5
+                || (prev.1 - self.toolbar_after_search_w).abs() > 0.5;
+            if measured_changed || one_row != (ui.available_width() >= self.toolbar_w.0 + self.toolbar_w.1 + 24.0) {
                 ctx.request_repaint();
             }
 

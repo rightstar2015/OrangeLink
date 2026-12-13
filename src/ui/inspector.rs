@@ -27,6 +27,14 @@ pub(super) fn tag_suggestions(all: &[(String, usize)], typed: &str, has: &[Strin
     hits.into_iter().take(max).map(|(.., t)| t.clone()).collect()
 }
 
+/// Most-used tags the item does not already have, shown for one-click tagging
+/// when the tag box is focused and empty.
+pub(super) fn popular_tags(all: &[(String, usize)], has: &[String], max: usize) -> Vec<String> {
+    let mut list: Vec<(usize, &String)> = all.iter().filter(|(t, _)| !has.contains(t)).map(|(t, n)| (*n, t)).collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    list.into_iter().take(max).map(|(_, t)| t.clone()).collect()
+}
+
 /// The box for adding tags, with suggestions under it: ↑↓ pick one, Tab or
 /// Enter takes it, Enter alone takes what was typed (commas split it). Returns
 /// the tags to add.
@@ -79,8 +87,35 @@ pub(super) fn tag_box(ui: &mut Ui, input: &mut String, pick: &mut Option<usize>,
                 }
             }
         });
+    } else if input.trim().is_empty() && r.has_focus() && out.is_empty() {
+        let quick = popular_tags(all, has, 6);
+        if !quick.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for tag in quick {
+                    if ui.small_button(format!("＋ {tag}")).clicked() {
+                        out.push(tag);
+                        r.request_focus();
+                    }
+                }
+            });
+        }
     }
     out
+}
+
+/// Soft bordered card container for each open inspector section.
+fn inspector_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
+    let t = tokens();
+    egui::Frame::none()
+        .fill(t.bg_faint)
+        .stroke(Stroke::new(1.0_f32, t.separator))
+        .rounding(rounding())
+        .inner_margin(egui::Margin::symmetric(8.0, 6.0))
+        .show(ui, |ui| {
+            ui.set_width((ui.available_width()).max(0.0));
+            add_contents(ui);
+        });
 }
 
 /// A related item for the inspector: id, name, kind, thumbnail.
@@ -259,93 +294,99 @@ impl App {
         }); }
 
         if inspector_section(ui, &collapsed, tk!("標籤"), None, &mut pending).0 {
-            ui.horizontal_wrapped(|ui| {
-                let mut remove = None;
-                for t in &it.tags {
-                    let (filter, x) = chip_parts(ui, t, true);
-                    if filter {
-                        pending.push(Action::ToggleTagFilter(t.clone()));
+            inspector_card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut remove = None;
+                    for t in &it.tags {
+                        let (filter, x) = chip_parts(ui, t, true);
+                        if filter {
+                            pending.push(Action::ToggleTagFilter(t.clone()));
+                        }
+                        if x {
+                            remove = Some(t.clone());
+                        }
                     }
-                    if x {
-                        remove = Some(t.clone());
+                    if let Some(t) = remove {
+                        snapshot(&mut before, it);
+                        it.tags.retain(|x| *x != t);
                     }
-                }
-                if let Some(t) = remove {
-                    snapshot(&mut before, it);
-                    it.tags.retain(|x| *x != t);
+                });
+                for t in tag_box(ui, tag_input, tag_pick, &all_tags, &it.tags, t!("輸入標籤後按 Enter（可用逗號或頓號分隔）"), focus_tag) {
+                    if !it.tags.contains(&t) {
+                        snapshot(&mut before, it);
+                        it.tags.push(t);
+                    }
                 }
             });
-            for t in tag_box(ui, tag_input, tag_pick, &all_tags, &it.tags, t!("輸入標籤後按 Enter（可用逗號或頓號分隔）"), focus_tag) {
-                if !it.tags.contains(&t) {
-                    snapshot(&mut before, it);
-                    it.tags.push(t);
-                }
-            }
         }
 
         if inspector_section(ui, &collapsed, tk!("資料夾"), None, &mut pending).0 {
-        ui.horizontal_wrapped(|ui| {
-            let mut remove = None;
-            for fid in &it.folders {
-                let name = folders.iter().find(|(id, _, _)| id == fid).map(|f| f.1.as_str()).unwrap_or("?");
-                if chip(ui, &format!("📁 {name}")) {
-                    remove = Some(fid.clone());
-                }
-            }
-            if let Some(f) = remove {
-                snapshot(&mut before, it);
-                it.folders.retain(|x| *x != f);
-            }
-            ui.menu_button(t!("＋"), |ui| {
-                if folders.is_empty() {
-                    ui.label(RichText::new(t!("尚無資料夾")).weak());
-                }
-                for (fid, name, depth) in &folders {
-                    let has = it.folders.contains(fid);
-                    if ui.selectable_label(has, format!("{}📁 {name}", "    ".repeat(*depth))).clicked() {
-                        snapshot(&mut before, it);
-                        if has {
-                            it.folders.retain(|x| x != fid);
-                        } else {
-                            it.folders.push(fid.clone());
+            inspector_card(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let mut remove = None;
+                    for fid in &it.folders {
+                        let name = folders.iter().find(|(id, _, _)| id == fid).map(|f| f.1.as_str()).unwrap_or("?");
+                        if chip(ui, &format!("📁 {name}")) {
+                            remove = Some(fid.clone());
                         }
                     }
-                }
+                    if let Some(f) = remove {
+                        snapshot(&mut before, it);
+                        it.folders.retain(|x| *x != f);
+                    }
+                    ui.menu_button(t!("＋"), |ui| {
+                        if folders.is_empty() {
+                            ui.label(RichText::new(t!("尚無資料夾")).weak());
+                        }
+                        for (fid, name, depth) in &folders {
+                            let has = it.folders.contains(fid);
+                            if ui.selectable_label(has, format!("{}📁 {name}", "    ".repeat(*depth))).clicked() {
+                                snapshot(&mut before, it);
+                                if has {
+                                    it.folders.retain(|x| x != fid);
+                                } else {
+                                    it.folders.push(fid.clone());
+                                }
+                            }
+                        }
+                    });
+                });
             });
-        });
         }
 
         if inspector_section(ui, &collapsed, tk!("註解與網址"), None, &mut pending).0 {
-        ui.label(RichText::new(t!("註解")).small().weak());
-        let mut note_draft = it.annotation.clone();
-        let note_changed = ui
-            .scope(|ui| {
-                ui.visuals_mut().extreme_bg_color = tokens().bg_elevated;
-                // An empty note takes one line, not three.
-                let rows = if note_draft.is_empty() { 1 } else { 3 };
-                ui.add(TextEdit::multiline(&mut note_draft).desired_rows(rows).desired_width(f32::INFINITY)).changed()
-            })
-            .inner;
-        if note_changed {
-            snapshot(&mut before, it);
-            it.annotation = note_draft;
-        }
+            inspector_card(ui, |ui| {
+                ui.label(RichText::new(t!("註解")).small().weak());
+                let mut note_draft = it.annotation.clone();
+                let note_changed = ui
+                    .scope(|ui| {
+                        ui.visuals_mut().extreme_bg_color = tokens().bg_elevated;
+                        // An empty note takes one line, not three.
+                        let rows = if note_draft.is_empty() { 1 } else { 3 };
+                        ui.add(TextEdit::multiline(&mut note_draft).desired_rows(rows).desired_width(f32::INFINITY)).changed()
+                    })
+                    .inner;
+                if note_changed {
+                    snapshot(&mut before, it);
+                    it.annotation = note_draft;
+                }
 
-        ui.label(RichText::new(t!("來源網址")).small().weak());
-        ui.horizontal(|ui| {
-            let open_w = if it.url.is_empty() { 0.0 } else { 30.0 };
-            let mut url_draft = it.url.clone();
-            if ui
-                .add(TextEdit::singleline(&mut url_draft).hint_text("https://").desired_width(ui.available_width() - open_w))
-                .changed()
-            {
-                snapshot(&mut before, it);
-                it.url = url_draft;
-            }
-            if !it.url.is_empty() && ui.small_button("↗").on_hover_text(t!("在瀏覽器開啟")).clicked() {
-                let _ = open::that_detached(&it.url);
-            }
-        });
+                ui.label(RichText::new(t!("來源網址")).small().weak());
+                ui.horizontal(|ui| {
+                    let open_w = if it.url.is_empty() { 0.0 } else { 30.0 };
+                    let mut url_draft = it.url.clone();
+                    if ui
+                        .add(TextEdit::singleline(&mut url_draft).hint_text("https://").desired_width(ui.available_width() - open_w))
+                        .changed()
+                    {
+                        snapshot(&mut before, it);
+                        it.url = url_draft;
+                    }
+                    if !it.url.is_empty() && ui.small_button("↗").on_hover_text(t!("在瀏覽器開啟")).clicked() {
+                        let _ = open::that_detached(&it.url);
+                    }
+                });
+            });
         }
 
         let (fields_open, add_field) = inspector_section(ui, &collapsed, tk!("自訂欄位"), Some(t!("新增一個所有素材共用的欄位")), &mut pending);
@@ -420,20 +461,22 @@ impl App {
         }
 
         if !it.palette.is_empty() && inspector_section(ui, &collapsed, tk!("色彩"), None, &mut pending).0 {
-            ui.label(RichText::new(t!("點選以依顏色篩選")).small().weak());
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                for p in &it.palette {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
-                    ui.painter().rect_filled(rect, rounding(), rgb(p.rgb));
-                    if resp.hovered() {
-                        ui.painter().rect_stroke(rect, rounding(), Stroke::new(2.0_f32, tokens().text));
+            inspector_card(ui, |ui| {
+                ui.label(RichText::new(t!("點選以依顏色篩選")).small().weak());
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for p in &it.palette {
+                        let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                        ui.painter().rect_filled(rect, rounding(), rgb(p.rgb));
+                        if resp.hovered() {
+                            ui.painter().rect_stroke(rect, rounding(), Stroke::new(2.0_f32, tokens().text));
+                        }
+                        let hex = format!("#{:02X}{:02X}{:02X}", p.rgb[0], p.rgb[1], p.rgb[2]);
+                        if resp.on_hover_text(format!("{hex}  {:.0}%", p.ratio * 100.0)).clicked() {
+                            pending.push(Action::SetColorFilter(Some(p.rgb)));
+                        }
                     }
-                    let hex = format!("#{:02X}{:02X}{:02X}", p.rgb[0], p.rgb[1], p.rgb[2]);
-                    if resp.on_hover_text(format!("{hex}  {:.0}%", p.ratio * 100.0)).clicked() {
-                        pending.push(Action::SetColorFilter(Some(p.rgb)));
-                    }
-                }
+                });
             });
         }
 
@@ -729,5 +772,12 @@ mod tests {
         assert_eq!(tag_suggestions(&all, "貓", &["貓咪".to_string()], 2), ["貓", "黑貓"]);
         assert!(tag_suggestions(&all, "  ", &[], 8).is_empty());
         assert_eq!(tag_suggestions(&all, "Ｘ", &[], 8), Vec::<String>::new());
+    }
+
+    #[test]
+    fn popular_tags_orders_by_frequency_and_skips_existing_ones() {
+        let all: Vec<(String, usize)> = [("貓", 3), ("狗", 20), ("風景", 12), ("人像", 12)].iter().map(|(t, n)| (t.to_string(), *n)).collect();
+        assert_eq!(super::popular_tags(&all, &["狗".into()], 2), vec!["人像", "風景"]);
+        assert_eq!(super::popular_tags(&all, &[], 3), vec!["狗", "人像", "風景"]);
     }
 }

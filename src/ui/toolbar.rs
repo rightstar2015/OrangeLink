@@ -238,29 +238,51 @@ impl App {
             self.act(Action::Redo);
         }
         ui.separator();
-        ui.menu_button(RichText::new(t!("＋ 匯入")).strong(), |ui| {
-            if ui.button(t!("匯入檔案…")).clicked() {
-                self.act(Action::ImportFiles);
-                ui.close_menu();
-            }
-            if ui.button(t!("匯入資料夾…")).clicked() {
-                self.act(Action::ImportFolder);
-                ui.close_menu();
-            }
-            if ui.button(t!("從網址下載（yt-dlp）…")).clicked() {
-                self.act(Action::OpenYtdlp);
-                ui.close_menu();
-            }
-            ui.separator();
-            ui.label(RichText::new(t!("也可以直接把檔案拖進視窗")).small().weak());
+        // Primary action styling for Import so it stands out from secondary controls.
+        let t = tokens();
+        ui.scope(|ui| {
+            let w = &mut ui.style_mut().visuals.widgets;
+            w.inactive.weak_bg_fill = t.accent_soft;
+            w.inactive.bg_fill = t.accent_soft;
+            w.inactive.bg_stroke = Stroke::new(1.0_f32, accent().gamma_multiply(0.55));
+            w.hovered.weak_bg_fill = t.accent_soft;
+            w.hovered.bg_fill = t.accent_soft;
+            w.hovered.bg_stroke = Stroke::new(1.2_f32, accent());
+            ui.menu_button(RichText::new(t!("＋ 匯入")).strong().color(accent()), |ui| {
+                if ui.button(t!("匯入檔案…")).clicked() {
+                    self.act(Action::ImportFiles);
+                    ui.close_menu();
+                }
+                if ui.button(t!("匯入資料夾…")).clicked() {
+                    self.act(Action::ImportFolder);
+                    ui.close_menu();
+                }
+                if ui.button(t!("從網址下載（yt-dlp）…")).clicked() {
+                    self.act(Action::OpenYtdlp);
+                    ui.close_menu();
+                }
+                ui.separator();
+                ui.label(RichText::new(t!("也可以直接把檔案拖進視窗")).small().weak());
+            });
         });
 
         let search_w = self.search_box_width(ui.available_width(), one_row);
-        let search = ui.add(
-            TextEdit::singleline(&mut self.search)
-                .hint_text(t!("🔍 搜尋名稱、標籤、字幕…（如 ext:png rating:4）"))
-                .desired_width(search_w),
-        );
+        let search = ui
+            .scope(|ui| {
+                let active_stroke = Stroke::new(1.5_f32, accent());
+                ui.style_mut().visuals.selection.stroke = active_stroke;
+                if !self.search.is_empty() {
+                    ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, accent().gamma_multiply(0.65));
+                } else {
+                    ui.style_mut().visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, t.separator);
+                }
+                ui.add(
+                    TextEdit::singleline(&mut self.search)
+                        .hint_text(t!("🔍 搜尋名稱、標籤、字幕…（如 ext:png rating:4）"))
+                        .desired_width(search_w),
+                )
+            })
+            .inner;
         let search_rect_w = search.rect.width();
         let search = if search.has_focus() {
             search
@@ -549,15 +571,38 @@ impl App {
         ui.add_enabled(!list, slider)
             .on_hover_text(t!("縮圖大小（Ctrl+滾輪）"))
             .on_disabled_hover_text(t!("清單檢視沒有縮圖大小"));
-        for (mode, label, tip) in [
-            (ViewMode::List, t!("清單"), t!("詳細清單，可點欄位排序")),
-            (ViewMode::Justified, t!("比例"), t!("依圖片比例排列")),
-            (ViewMode::Grid, t!("格狀"), t!("固定大小的格子")),
-        ] {
-            if ui.selectable_label(self.config.view_mode == mode, label).on_hover_text(tip).clicked() {
-                self.config.view_mode = mode;
-            }
-        }
+        let t = tokens();
+        egui::Frame::none()
+            .fill(t.bg_sunken)
+            .stroke(Stroke::new(1.0_f32, t.separator))
+            .rounding(rounding())
+            .inner_margin(egui::Margin::same(2.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (mode, label, tip) in [
+                    (ViewMode::List, t!("清單"), t!("詳細清單，可點欄位排序")),
+                    (ViewMode::Justified, t!("比例"), t!("依圖片比例排列")),
+                    (ViewMode::Grid, t!("格狀"), t!("固定大小的格子")),
+                ] {
+                    let active = self.config.view_mode == mode;
+                    let text = if active {
+                        RichText::new(label).strong().color(accent())
+                    } else {
+                        RichText::new(label).color(t.text_muted)
+                    };
+                    let btn = egui::Button::new(text)
+                        .fill(if active { t.bg_elevated } else { Color32::TRANSPARENT })
+                        .stroke(if active {
+                            Stroke::new(1.0_f32, accent().gamma_multiply(0.45))
+                        } else {
+                            Stroke::NONE
+                        })
+                        .rounding((rounding() - 1.0).max(2.0));
+                    if ui.add(btn).on_hover_text(tip).clicked() {
+                        self.config.view_mode = mode;
+                    }
+                }
+            });
         ui.separator();
         let arrow = if self.sort_desc { "⬇" } else { "⬆" };
         let grouped = match self.config.group_by {
@@ -776,5 +821,60 @@ mod tests {
         assert!(app.ext_filter.is_empty(), "ext filter should be cleared");
         assert_eq!(app.min_rating, 0, "rating filter should be cleared");
         assert!(app.color_filter.is_none(), "color filter should be cleared");
+    }
+
+    #[test]
+    fn segmented_view_switcher_updates_view_mode() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        assert_eq!(app.config.view_mode, ViewMode::Grid);
+
+        fn find_text(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
+            match shape {
+                egui::epaint::Shape::Text(t) if t.galley.text() == needle => Some(t.pos + t.galley.size() * 0.5),
+                egui::epaint::Shape::Vec(list) => list.iter().find_map(|s| find_text(s, needle)),
+                _ => None,
+            }
+        }
+        let run = |app: &mut crate::app::App, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| app.top_bar(ctx))
+        };
+        let _ = run(&mut app, Vec::new());
+        let out = run(&mut app, Vec::new());
+        let list_pos = out
+            .shapes
+            .iter()
+            .find_map(|c| find_text(&c.shape, t!("清單")))
+            .expect("List segment should be painted");
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(list_pos),
+                egui::Event::PointerButton {
+                    pos: list_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run(
+            &mut app,
+            vec![
+                egui::Event::PointerMoved(list_pos),
+                egui::Event::PointerButton {
+                    pos: list_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(app.config.view_mode, ViewMode::List);
     }
 }

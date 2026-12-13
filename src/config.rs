@@ -71,7 +71,7 @@ impl UiDensity {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum ViewMode {
     #[default]
     Grid,

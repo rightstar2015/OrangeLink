@@ -1132,6 +1132,9 @@ impl Library {
         let have: Vec<String> = self.meta.smart_folders.iter().filter(|s| s.group && s.parent.is_none()).map(|s| s.name.clone()).collect();
         for (group, children) in tree.into_iter().filter(|(g, _)| !have.iter().any(|h| h == g)) {
             let gid = self.add_smart_folder(group, f(), None, true);
+            if let Some(g) = self.meta.smart_folders.iter_mut().find(|s| s.id == gid) {
+                g.collapsed = true;
+            }
             for (name, filter) in children {
                 self.add_smart_folder(name, filter, Some(gid.clone()), false);
             }
@@ -2007,6 +2010,34 @@ mod tests {
         assert!(lib.items.contains_key("a"), "the item that was brought back is on disk, not only in memory");
         assert_eq!(lib.unreadable.len(), 1);
         drop(lib);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_smart_folder_groups_start_collapsed_without_touching_existing_ones() {
+        let root = std::env::temp_dir().join(format!("orangelink-smart-collapsed-{}", new_id()));
+        drop(Library::create(&root).unwrap());
+        let mut lib = Library::open(&root).unwrap();
+        let groups: Vec<&SmartFolder> = lib.meta.smart_folders.iter().filter(|s| s.group).collect();
+        assert!(!groups.is_empty(), "new library should seed default smart folder groups");
+        assert!(groups.iter().all(|g| g.collapsed), "default smart folder groups should start collapsed");
+
+        // Expanding one group persists across re-open and re-seeding.
+        let first_id = groups[0].id.clone();
+        lib.toggle_smart_collapsed(&first_id);
+        lib.seed_default_smart_folders();
+        lib.flush().unwrap();
+        drop(lib);
+
+        let mut reopened = Library::open(&root).unwrap();
+        assert!(
+            !reopened.smart_folder(&first_id).unwrap().collapsed,
+            "an existing expanded group should stay expanded"
+        );
+        // A user-created group still starts expanded.
+        let custom_id = reopened.add_smart_folder("自訂群組", SavedFilter::default(), None, true);
+        assert!(!reopened.smart_folder(&custom_id).unwrap().collapsed);
+        drop(reopened);
         let _ = fs::remove_dir_all(&root);
     }
 }

@@ -263,6 +263,145 @@ pub fn run(ffmpeg_dir: &Path, choice: VideoEncoder, job: &Export, out: &Path, ca
     Err(last)
 }
 
+/// One segment inside a merged highlight export.
+#[derive(Clone, Debug)]
+pub struct MergeSegment {
+    pub start: f64,
+    pub end: f64,
+    pub crop: Option<(u32, u32)>,
+}
+
+/// Multiple segments of one source file concatenated into a single highlight video/audio.
+#[derive(Clone, Debug)]
+pub struct MergeExport {
+    pub input: PathBuf,
+    pub segments: Vec<MergeSegment>,
+    pub video: bool,
+    pub src_ext: String,
+    pub preset: ExportPreset,
+}
+
+impl MergeExport {
+    pub fn ext(&self) -> String {
+        match self.preset.shape {
+            ExportShape::AudioOnly => "m4a".into(),
+            _ if self.video => "mp4".into(),
+            _ if ["mp3", "wav", "flac", "m4a", "ogg", "aac"].contains(&self.src_ext.as_str()) => self.src_ext.clone(),
+            _ => "m4a".into(),
+        }
+    }
+
+    pub fn total_duration(&self) -> f64 {
+        self.segments.iter().map(|seg| (seg.end - seg.start).max(0.0)).sum()
+    }
+
+    pub fn encodes_video(&self) -> bool {
+        self.video && self.preset.shape != ExportShape::AudioOnly
+    }
+
+    pub fn args(&self, encoder: &str, out: &Path) -> Vec<String> {
+        let s = |v: &str| v.to_string();
+        let mut a = vec![s("-v"), s("error"), s("-y"), s("-progress"), s("pipe:1"), s("-nostats")];
+        let input = self.input.to_string_lossy().into_owned();
+        for seg in &self.segments {
+            a.extend([s("-ss"), format!("{:.3}", seg.start), s("-t"), format!("{:.3}", (seg.end - seg.start).max(0.05)), s("-i"), input.clone()]);
+        }
+        let n = self.segments.len();
+        let mut graph = Vec::new();
+        let mut concat_in = String::new();
+        if self.encodes_video() {
+            let (w, h) = SHORTS;
+            for (i, seg) in self.segments.iter().enumerate() {
+                let mut vf = Vec::new();
+                if self.preset.shape == ExportShape::Vertical {
+                    match seg.crop {
+                        Some((cw, x)) => {
+                            vf.push(format!("crop={cw}:ih:{x}:0"));
+                            if self.preset.full_hd {
+                                vf.push(format!("scale={w}:{h}:flags=lanczos"));
+                            }
+                        }
+                        None if self.preset.full_hd => vf.push(format!(
+                            "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2"
+                        )),
+                        None => {}
+                    }
+                }
+                vf.push("setsar=1".into());
+                graph.push(format!("[{i}:v]{}[v{i}]", vf.join(",")));
+                graph.push(format!("[{i}:a]aresample=async=1[a{i}]"));
+                concat_in.push_str(&format!("[v{i}][a{i}]"));
+            }
+            graph.push(format!("{concat_in}concat=n={n}:v=1:a=1[vout][araw]"));
+            if self.preset.loudnorm {
+                graph.push(format!("[araw]{LOUDNORM}[aout]"));
+            } else {
+                graph.push("[araw]anull[aout]".into());
+            }
+            a.extend([s("-filter_complex"), graph.join(";"), s("-map"), s("[vout]"), s("-map"), s("[aout]")]);
+            a.extend(codec_args(encoder));
+            a.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"].map(s));
+        } else {
+            for i in 0..n {
+                concat_in.push_str(&format!("[{i}:a]"));
+            }
+            graph.push(format!("{concat_in}concat=n={n}:v=0:a=1[araw]"));
+            if self.preset.loudnorm {
+                graph.push(format!("[araw]{LOUDNORM}[aout]"));
+            } else {
+                graph.push("[araw]anull[aout]".into());
+            }
+            a.extend([s("-filter_complex"), graph.join(";"), s("-vn"), s("-map"), s("[aout]"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]);
+        }
+        a.push(out.to_string_lossy().into_owned());
+        a
+    }
+}
+
+pub fn run_merge(ffmpeg_dir: &Path, choice: VideoEncoder, job: &MergeExport, out: &Path, cancel: &AtomicBool, progress: &Arc<AtomicU32>) -> Result<&'static str, String> {
+    let order = if job.encodes_video() {
+        encoder_order(choice, ffmpeg_encoders(ffmpeg_dir), NVENC_FAILED.load(Ordering::Relaxed))
+    } else {
+        vec!["aac"]
+    };
+    let mut last = String::from(t!("ffmpeg 失敗"));
+    let total = job.total_duration().max(0.1);
+    for (n, encoder) in order.iter().enumerate() {
+        let mut cmd = command(ffmpeg_dir);
+        cmd.args(job.args(encoder, out));
+        let shared = progress.clone();
+        shared.store(0f32.to_bits(), Ordering::Relaxed);
+        let on_line = move |line: &str| {
+            if let Some(p) = progress_fraction(line, total) {
+                shared.store(p.to_bits(), Ordering::Relaxed);
+            }
+        };
+        match crate::process::output_or_cancel_lines(&mut cmd, cancel, on_line) {
+            Ok(None) => {
+                let _ = std::fs::remove_file(out);
+                return Err(CANCELLED.to_string());
+            }
+            Ok(Some(o)) if o.status.success() && out.is_file() => return Ok(encoder),
+            Ok(Some(o)) => {
+                let err = String::from_utf8_lossy(&o.stderr).to_string();
+                crate::log::command_failed("clip-merge", &cmd, format!("結束代碼 {:?}\n{err}", o.status.code()));
+                last = err.lines().last().unwrap_or(t!("ffmpeg 失敗")).to_string();
+                if encoder.ends_with("_nvenc") && choice == VideoEncoder::Auto {
+                    NVENC_FAILED.store(true, Ordering::Relaxed);
+                }
+                if n + 1 < order.len() {
+                    let _ = std::fs::remove_file(out);
+                }
+            }
+            Err(e) => {
+                crate::log::command_failed("clip-merge", &cmd, format!("無法執行：{e}"));
+                return Err(e.to_string());
+            }
+        }
+    }
+    Err(last)
+}
+
 /// How far FFmpeg is, from a `-progress` line (`out_time_us=12500000`) and
 /// the clip's length in seconds. Other lines, `N/A` and a zero length give None.
 pub fn progress_fraction(line: &str, len: f64) -> Option<f32> {
@@ -465,5 +604,32 @@ mod tests {
         assert_eq!(mp3.ext(), "mp3");
         assert!(joined(&mp3, "x").contains("-vn"));
         assert!(!job(ExportShape::Vertical, false).vertical());
+    }
+
+    #[test]
+    fn merge_export_builds_concat_filter_for_video_vertical_and_audio() {
+        let mut preset = ExportPreset { shape: ExportShape::Vertical, full_hd: true, loudnorm: true, ..Default::default() };
+        let m = MergeExport {
+            input: PathBuf::from("stream.mp4"),
+            segments: vec![
+                MergeSegment { start: 10.0, end: 20.0, crop: Some((608, 200)) },
+                MergeSegment { start: 50.0, end: 65.0, crop: Some((608, 400)) },
+            ],
+            video: true,
+            src_ext: "mp4".into(),
+            preset: preset.clone(),
+        };
+        assert!((m.total_duration() - 25.0).abs() < 1e-6);
+        let args = m.args("libx264", Path::new("out.mp4")).join(" ");
+        assert!(args.contains("crop=608:ih:200:0"), "{args}");
+        assert!(args.contains("crop=608:ih:400:0"), "{args}");
+        assert!(args.contains("concat=n=2:v=1:a=1[vout][araw]"), "{args}");
+        assert!(args.contains("loudnorm="), "{args}");
+
+        preset.shape = ExportShape::AudioOnly;
+        let ma = MergeExport { video: false, preset, ..m };
+        let a_args = ma.args("aac", Path::new("out.m4a")).join(" ");
+        assert!(a_args.contains("concat=n=2:v=0:a=1[araw]"), "{a_args}");
+        assert_eq!(ma.ext(), "m4a");
     }
 }

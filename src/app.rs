@@ -424,6 +424,8 @@ pub enum Action {
     /// Several clips, one after another.
     /// Item id, clip ids, and the export preset (index in the settings).
     ExportClips(String, Vec<String>, usize),
+    /// Concatenate multiple clips into one video/audio file.
+    ExportMergedClips(String, Vec<String>, usize),
     /// Write a clip to its own file with an export preset (and import it,
     /// when the preset says so). Item id, clip id, preset index.
     ExportClip(String, String, usize),
@@ -2593,6 +2595,64 @@ impl App {
         });
         self.clips.rx = Some(rx);
         self.toast(t!("正在輸出片段「{name}」…{note}", name, note));
+    }
+
+    pub(super) fn export_merged_clips(&mut self, id: &str, cids: Vec<String>, preset: crate::config::ExportPreset) {
+        if self.clips.rx.is_some() {
+            return self.toast(t!("另一個片段輸出正在進行中，請等完成後再合併輸出"));
+        }
+        let (Some(lib), Some(ff)) = (&self.lib, self.ffmpeg_dir.clone()) else {
+            return self.toast(t!("需要 FFmpeg 才能輸出片段"));
+        };
+        let Some(it) = lib.items.get(id) else {
+            return self.toast(t!("要輸出的片段已經被刪除"));
+        };
+        let mut chosen: Vec<&crate::model::Clip> = it.clips.iter().filter(|c| cids.contains(&c.id)).collect();
+        chosen.sort_by(|a, b| a.start.total_cmp(&b.start));
+        if chosen.len() < 2 {
+            return self.toast(t!("至少需要 2 個片段才能合併輸出"));
+        }
+        let dir = preset.folder.clone().unwrap_or_else(|| lib.root.join("captures"));
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.toast(t!("無法建立輸出資料夾 {dir}：{e}", dir = dir.display(), e));
+        }
+        let video = it.kind == MediaKind::Video;
+        let vertical = preset.shape == crate::config::ExportShape::Vertical;
+        let segments: Vec<crate::export::MergeSegment> = chosen
+            .iter()
+            .map(|c| {
+                let crop = (vertical && video).then(|| crop_9x16(it.width, it.height, c.crop_x.unwrap_or(0.5))).flatten();
+                crate::export::MergeSegment { start: c.start, end: c.end, crop }
+            })
+            .collect();
+        let n = segments.len();
+        let job = crate::export::MergeExport {
+            input: lib.file_path(it),
+            segments,
+            video,
+            src_ext: it.ext.clone(),
+            preset,
+        };
+        let suffix = if video && vertical { "_9x16" } else { "" };
+        let out = unique_path(&dir.join(format!("{}_merged_{n}clips{suffix}.{}", sanitize_file_name(&it.name), job.ext())));
+        if job.preset.import {
+            self.links.clips.insert(out.clone(), id.to_string());
+        }
+        let encoder = self.config.video_encoder;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.clips.cancel = cancel.clone();
+        let progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        self.clips.progress = progress.clone();
+        self.clips.current = None;
+        std::thread::spawn(move || {
+            let result = crate::export::run_merge(&ff, encoder, &job, &out, &cancel, &progress).map(|enc| (out, job.preset.import, enc));
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+        self.clips.rx = Some(rx);
+        self.toast(t!("正在合併輸出 {n} 個片段…", n));
     }
 
     fn poll_clip_export(&mut self, ctx: &egui::Context) {

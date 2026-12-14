@@ -1068,6 +1068,24 @@ impl App {
                 .response
                 .on_hover_text(t!("用輸出預設組寫成檔案；預設組在設定 →「直播精華」"));
             });
+            if sel.len() >= 2 {
+                ui.menu_button(RichText::new(t!("合併輸出 ▼")).small(), |ui| {
+                    for (i, p) in presets.iter().enumerate() {
+                        if p.shape == crate::config::ExportShape::Copy {
+                            continue;
+                        }
+                        if !video && p.shape == crate::config::ExportShape::Vertical {
+                            continue;
+                        }
+                        if ui.button(&p.name).clicked() {
+                            pending.push(Action::ExportMergedClips(id.to_string(), sel.clone(), i));
+                            ui.close_menu();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(t!("將選取的片段依時間順序合併成單一影片輸出"));
+            }
             if ui.add_enabled(any, egui::Button::new(RichText::new(t!("刪除")).small())).on_hover_text("Delete").clicked() {
                 pending.push(Action::DeleteClips(id.to_string(), sel.clone()));
             }

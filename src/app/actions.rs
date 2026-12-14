@@ -640,6 +640,12 @@ impl App {
                 }
                 self.toast(t!("{n} 個片段排入輸出，進度在狀態列的背景工作裡", n));
             }
+            Action::ExportMergedClips(id, cids, preset) => {
+                if let Some(preset) = self.export_preset(preset) {
+                    self.remember_export_preset(&preset.name);
+                    self.export_merged_clips(&id, cids, preset);
+                }
+            }
             Action::PickChat(id) => {
                 let Some(path) = rfd::FileDialog::new().set_title(t!("選擇聊天室檔…")).add_filter(t!("聊天室紀錄"), &["json"]).pick_file() else { return };
                 self.edit_items(std::slice::from_ref(&id), |it| it.chat = Some(path.clone()));

@@ -1546,5 +1546,10 @@
  "方形": "Square",
  "含此欄位或符合值…": "Contains value (or leave empty)…",
  "強調色": "Accent color",
- "恢復主題預設": "Reset to theme default"
+ "恢復主題預設": "Reset to theme default",
+ "合併輸出 ▼": "Merge & export ▼",
+ "將選取的片段依時間順序合併成單一影片輸出": "Concatenate selected clips in chronological order into one file",
+ "至少需要 2 個片段才能合併輸出": "Select at least 2 clips to merge",
+ "正在合併輸出 {n} 個片段…": "Merging and exporting {n} clips…",
+ "另一個片段輸出正在進行中，請等完成後再合併輸出": "Another clip export is already running; wait for it to finish"
 }

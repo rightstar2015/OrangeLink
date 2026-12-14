@@ -289,7 +289,7 @@ impl App {
 
     fn tiles_ui(&mut self, ui: &mut Ui) {
         let gap = 12.0;
-        let label_h = 40.0;
+        let label_h = if self.config.show_card_overlays { 40.0 } else { 0.0 };
         let avail = ui.available_width() - 12.0;
         let target = self.config.thumb_size;
         let cols = (((avail + gap) / (target + gap)).floor() as usize).max(1);
@@ -627,26 +627,31 @@ impl App {
         paint_progress(painter, img_rect, self.preview_progress(&it.id));
         self.paint_cell_overlay(ui, img_rect, 6.0, it, &resp, previewing.is_some());
 
-        let label_rect = Rect::from_min_max(pos2(rect.min.x + 2.0, img_rect.max.y + 4.0), rect.max);
-        let (text_color, weak_color) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
-        let name_rect = Rect::from_min_max(label_rect.min, pos2(label_rect.max.x - 2.0, label_rect.min.y + 18.0));
-        let color = if selected { accent() } else { text_color };
-        self.item_name(ui, name_rect, it, 13.0, color);
-        let detail = if size.x < 130.0 {
-            human_size(it.size)
-        } else if it.width > 0 {
-            let mut s = format!("{} × {}  ·  {}", it.width, it.height, human_size(it.size));
-            if size.x >= 185.0 {
-                if let Some(fps) = it.fps {
-                    s += &format!("  ·  {fps:.0}fps");
+        if self.config.show_card_overlays {
+            let label_rect = Rect::from_min_max(pos2(rect.min.x + 2.0, img_rect.max.y + 4.0), rect.max);
+            let (text_color, weak_color) = (ui.visuals().text_color(), ui.visuals().weak_text_color());
+            let name_rect = Rect::from_min_max(label_rect.min, pos2(label_rect.max.x - 2.0, label_rect.min.y + 18.0));
+            let color = if selected { accent() } else { text_color };
+            self.item_name(ui, name_rect, it, 13.0, color);
+            let detail = if size.x < 130.0 {
+                human_size(it.size)
+            } else if it.width > 0 {
+                let mut s = format!("{} × {}  ·  {}", it.width, it.height, human_size(it.size));
+                if size.x >= 185.0 {
+                    if let Some(fps) = it.fps {
+                        s += &format!("  ·  {fps:.0}fps");
+                    }
                 }
-            }
-            s
-        } else {
-            human_size(it.size)
-        };
-        let detail_rect = Rect::from_min_max(label_rect.min + vec2(0.0, 18.0), label_rect.max);
-        cell::paint_name(ui, detail_rect, &detail, 11.0, weak_color);
+                s
+            } else {
+                human_size(it.size)
+            };
+            let detail_rect = Rect::from_min_max(label_rect.min + vec2(0.0, 18.0), label_rect.max);
+            cell::paint_name(ui, detail_rect, &detail, 11.0, weak_color);
+        } else if self.renaming.borrow().as_ref().is_some_and(|e| e.is(&it.id, false)) {
+            let edit_rect = Rect::from_min_max(pos2(img_rect.min.x + 4.0, img_rect.max.y - 24.0), pos2(img_rect.max.x - 4.0, img_rect.max.y - 4.0));
+            self.item_name(ui, edit_rect, it, 13.0, ui.visuals().text_color());
+        }
 
         self.item_interactions(ui, &resp, it);
     }
@@ -675,9 +680,9 @@ impl App {
     }
 
     /// Justified rows: every row has the same height and images keep their aspect ratio.
-    fn justified_layout(&self, lib: &crate::library::Library, width: f32, target_h: f32, key: (u64, u64, u32, u32)) -> crate::app::JustifiedLayout {
+    fn justified_layout(&self, lib: &crate::library::Library, width: f32, target_h: f32, key: (u64, u64, u32, u32, bool)) -> crate::app::JustifiedLayout {
         let gap = 8.0;
-        let label_h = 20.0;
+        let label_h = if key.4 { 20.0 } else { 0.0 };
         let aspect = |id: &String| {
             lib.items
                 .get(id)
@@ -725,14 +730,14 @@ impl App {
     pub(super) fn justified_ui(&mut self, ui: &mut Ui) {
         let Some(lib) = &self.lib else { return };
         let gap = 8.0;
-        let label_h = 20.0;
+        let label_h = if self.config.show_card_overlays { 20.0 } else { 0.0 };
         // Not below a thumbnail's width: a very narrow window (or the side panels
         // taking it all) made it negative, and every row a negative height.
         let width = (ui.available_width() - 12.0).max(40.0);
         let target_h = self.config.thumb_size;
         // Packing every item into rows is redone only when something it depends
         // on changes, not every frame.
-        let key = (lib.revision, self.visible_gen, width.to_bits(), target_h.to_bits());
+        let key = (lib.revision, self.visible_gen, width.to_bits(), target_h.to_bits(), self.config.show_card_overlays);
         let layout = match &self.justified_cache {
             Some(l) if l.key == key => l.clone(),
             _ => {
@@ -841,10 +846,15 @@ impl App {
         }
         let previewing = previewing.is_some();
         self.paint_cell_overlay(ui, img_rect, 4.0, it, &resp, previewing);
-        let label = Rect::from_min_max(pos2(rect.min.x + 2.0, img_rect.max.y + 2.0), rect.max);
-        let text_color = ui.visuals().text_color();
-        let color = if selected { accent() } else { text_color };
-        self.item_name(ui, label, it, 12.0, color);
+        if label_h > 0.0 {
+            let label = Rect::from_min_max(pos2(rect.min.x + 2.0, img_rect.max.y + 2.0), rect.max);
+            let text_color = ui.visuals().text_color();
+            let color = if selected { accent() } else { text_color };
+            self.item_name(ui, label, it, 12.0, color);
+        } else if self.renaming.borrow().as_ref().is_some_and(|e| e.is(&it.id, false)) {
+            let edit_rect = Rect::from_min_max(pos2(img_rect.min.x + 4.0, img_rect.max.y - 22.0), pos2(img_rect.max.x - 4.0, img_rect.max.y - 2.0));
+            self.item_name(ui, edit_rect, it, 12.0, ui.visuals().text_color());
+        }
         self.item_interactions(ui, &resp, it);
     }
 

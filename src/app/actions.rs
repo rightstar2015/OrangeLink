@@ -276,6 +276,10 @@ impl App {
                 self.config.view_mode = mode;
                 self.config.save();
             }
+            Action::ToggleCardOverlays => {
+                self.config.show_card_overlays = !self.config.show_card_overlays;
+                self.config.save();
+            }
             Action::ShowUpdatePrompt => {
                 if let Some(tag) = self.update.new_version().map(str::to_string) {
                     self.dialog = Some(Dialog::UpdatePrompt { tag });

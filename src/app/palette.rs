@@ -50,6 +50,7 @@ pub fn entries(query: &str, src: &Sources) -> Vec<Entry> {
         Entry { label: t!("設定").into(), what: tk!("指令"), action: Action::OpenSettings },
         Entry { label: t!("快速鍵一覽").into(), what: tk!("指令"), action: Action::ShowShortcuts },
         Entry { label: t!("切換深色／淺色模式").into(), what: tk!("指令"), action: Action::ToggleDarkLight },
+        Entry { label: t!("切換極簡看圖模式").into(), what: tk!("指令"), action: Action::ToggleCardOverlays },
         Entry { label: t!("檢視：{mode}", mode = t!("格狀")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::Grid) },
         Entry { label: t!("檢視：{mode}", mode = t!("比例")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::Justified) },
         Entry { label: t!("檢視：{mode}", mode = t!("清單")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::List) },

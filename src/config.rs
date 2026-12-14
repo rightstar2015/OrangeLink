@@ -269,6 +269,8 @@ pub struct Config {
     pub recent: Vec<PathBuf>,
     pub thumb_size: f32,
     pub view_mode: ViewMode,
+    /// Show filename labels and corner pills on grid/justified thumbnails (false = clean gallery mode).
+    pub show_card_overlays: bool,
     /// Headers splitting the grid by date added, kind or size.
     pub group_by: crate::grouping::GroupBy,
 
@@ -555,6 +557,7 @@ impl Default for Config {
             recent: Vec::new(),
             thumb_size: 180.0,
             view_mode: ViewMode::Grid,
+            show_card_overlays: true,
             group_by: crate::grouping::GroupBy::None,
             theme: ThemeSetting::Dark,
             theme_preset: ThemePreset::ClassicOrange,
@@ -888,5 +891,8 @@ mod tests {
         c.reset_page(SettingsPage::General);
         assert_eq!(c.theme_preset, ThemePreset::ClassicOrange);
         assert_eq!(c.ui_density, UiDensity::Standard);
+        assert!(old.show_card_overlays, "old configs keep thumbnail overlays enabled by default");
+        let clean: Config = serde_json::from_str(r#"{"show_card_overlays":false}"#).unwrap();
+        assert!(!clean.show_card_overlays);
     }
 }

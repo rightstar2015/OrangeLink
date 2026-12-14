@@ -173,9 +173,10 @@ impl App {
             );
         }
 
+        let show_pills = self.config.show_card_overlays;
         let status = if missing {
             Some(("⚠", ERROR_ON_DARK))
-        } else if it.source.is_some() && self.with_sidebar_stats(|s| s.link_badge_tells()) {
+        } else if show_pills && it.source.is_some() && self.with_sidebar_stats(|s| s.link_badge_tells()) {
             Some(("🔗", Color32::WHITE))
         } else {
             None
@@ -189,31 +190,33 @@ impl App {
                 color,
             );
         }
-        if let Some(d) = it.duration {
-            pill(
-                &painter,
-                img.right_top() + vec2(-pad, pad),
-                Align2::RIGHT_TOP,
-                fmt_duration(d),
-                Color32::WHITE,
-            );
-        }
-        if roomy {
-            pill(
-                &painter,
-                img.left_bottom() + vec2(pad, -pad),
-                Align2::LEFT_BOTTOM,
-                it.ext.to_uppercase(),
-                Color32::WHITE,
-            );
-            if it.rating > 0 {
+        if show_pills {
+            if let Some(d) = it.duration {
                 pill(
                     &painter,
-                    img.right_bottom() + vec2(-pad, -pad),
-                    Align2::RIGHT_BOTTOM,
-                    "★".repeat(it.rating as usize),
-                    STAR_ON_DARK,
+                    img.right_top() + vec2(-pad, pad),
+                    Align2::RIGHT_TOP,
+                    fmt_duration(d),
+                    Color32::WHITE,
                 );
+            }
+            if roomy {
+                pill(
+                    &painter,
+                    img.left_bottom() + vec2(pad, -pad),
+                    Align2::LEFT_BOTTOM,
+                    it.ext.to_uppercase(),
+                    Color32::WHITE,
+                );
+                if it.rating > 0 {
+                    pill(
+                        &painter,
+                        img.right_bottom() + vec2(-pad, -pad),
+                        Align2::RIGHT_BOTTOM,
+                        "★".repeat(it.rating as usize),
+                        STAR_ON_DARK,
+                    );
+                }
             }
         }
 

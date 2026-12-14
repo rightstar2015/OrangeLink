@@ -51,8 +51,8 @@ use std::{
 pub type JustifiedRow = (Vec<(usize, f32)>, f32, Option<usize>);
 
 pub struct JustifiedLayout {
-    /// (library revision, `visible_gen`, width bits, thumbnail size bits) it was made for.
-    pub key: (u64, u64, u32, u32),
+    /// (library revision, `visible_gen`, width bits, thumbnail size bits, show_card_overlays) it was made for.
+    pub key: (u64, u64, u32, u32, bool),
     pub rows: Vec<JustifiedRow>,
     pub tops: Vec<f32>,
     pub total_h: f32,
@@ -313,6 +313,7 @@ pub enum Action {
     ToggleDarkLight,
     SetUiDensity(UiDensity),
     SetViewMode(crate::config::ViewMode),
+    ToggleCardOverlays,
     /// Open the prompt dialog offering the newer GitHub release link.
     ShowUpdatePrompt,
     /// Ctrl+C: selected files to the clipboard.

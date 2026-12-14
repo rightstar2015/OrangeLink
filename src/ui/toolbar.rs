@@ -603,6 +603,16 @@ impl App {
                     }
                 }
             });
+        if !list {
+            let clean = !self.config.show_card_overlays;
+            if ui
+                .selectable_label(clean, "▣")
+                .on_hover_text(t!("極簡看圖模式（隱藏縮圖上的檔名與標籤膠囊）"))
+                .clicked()
+            {
+                self.config.show_card_overlays = !self.config.show_card_overlays;
+            }
+        }
         ui.separator();
         let arrow = if self.sort_desc { "⬇" } else { "⬆" };
         let grouped = match self.config.group_by {

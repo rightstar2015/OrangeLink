@@ -161,6 +161,29 @@ fn registry() -> Vec<(Access, Value)> {
               "description": "設定自訂欄位（例如 授權、拍攝地點、客戶）。fields 是「欄位名稱 → 值」，值為空字串表示清除。新欄位名稱會自動加入資源庫。",
               "inputSchema": { "type": "object", "properties": { "ids": ids_schema(),
                   "fields": { "type": "object", "additionalProperties": { "type": "string" } } }, "required": ["ids", "fields"] } })),
+        (Write, json!({ "name": "batch_update_items",
+              "description": "一次更新多個項目各自的標籤、評分、註解、名稱與自訂欄位（單次復原步驟；任一筆驗證失敗則全部不套用）。",
+              "inputSchema": { "type": "object", "properties": {
+                  "updates": { "type": "array", "maxItems": 200, "items": { "type": "object", "properties": {
+                      "id": { "type": "string" },
+                      "name": { "type": "string" },
+                      "rating": { "type": "integer", "minimum": 0, "maximum": 5 },
+                      "add_tags": { "type": "array", "items": { "type": "string" } },
+                      "remove_tags": { "type": "array", "items": { "type": "string" } },
+                      "annotation": { "type": "string" },
+                      "fields": { "type": "object", "additionalProperties": { "type": "string" } }
+                  }, "required": ["id"] } }
+              }, "required": ["updates"] } })),
+        (Read, json!({ "name": "list_extensions",
+              "description": "列出已信任且啟用的外部擴充套件與其可用動作（extension_id、action_id、回傳類型與適用媒體）。",
+              "inputSchema": { "type": "object", "properties": {} } })),
+        (Files, json!({ "name": "run_extension",
+              "description": "對指定項目排入已信任的外部擴充套件動作（背景執行，立即回傳；用 get_status 查看進度）。",
+              "inputSchema": { "type": "object", "properties": {
+                  "extension_id": { "type": "string" },
+                  "action_id": { "type": "string" },
+                  "ids": ids_schema()
+              }, "required": ["extension_id", "action_id", "ids"] } })),
     ]
 }
 
@@ -904,6 +927,186 @@ impl App {
                 self.egui_ctx.request_repaint();
                 ToolOutput::text(format!("已請使用者在 OrangeLink 視窗確認匯入 {n} 個路徑（{how}）。確認後才會開始；用 get_status 查看是否完成，之後可用 search_items 查詢。"))
             }
+            "list_extensions" => {
+                let list: Vec<Value> = self
+                    .trusted_extensions()
+                    .into_iter()
+                    .map(|(_, m)| {
+                        let actions: Vec<Value> = m
+                            .actions
+                            .iter()
+                            .map(|a| {
+                                json!({
+                                    "id": a.id,
+                                    "label": a.label,
+                                    "returns": match a.returns {
+                                        crate::extension::ActionReturns::Clips => "clips",
+                                        crate::extension::ActionReturns::Render => "render",
+                                    },
+                                    "kinds": a.kinds.iter().map(|k| format!("{k:?}").to_lowercase()).collect::<Vec<_>>(),
+                                    "min_duration_sec": a.min_duration,
+                                })
+                            })
+                            .collect();
+                        json!({ "id": m.id, "name": m.name, "version": m.version, "actions": actions })
+                    })
+                    .collect();
+                ToolOutput::text(serde_json::to_string_pretty(&list).unwrap_or_default())
+            }
+            "run_extension" => {
+                let (Some(ext_id), Some(act_id)) = (str_arg(args, "extension_id").map(str::to_string), str_arg(args, "action_id").map(str::to_string)) else {
+                    return ToolOutput::error("需要 extension_id 與 action_id");
+                };
+                let Some((dir, action)) = self
+                    .trusted_extensions()
+                    .into_iter()
+                    .find(|(_, m)| m.id == ext_id)
+                    .and_then(|(d, m)| m.action(&act_id).map(|a| (d.to_path_buf(), a.clone())))
+                else {
+                    return ToolOutput::error("找不到已信任且啟用的擴充套件或動作（先用 list_extensions 查詢）");
+                };
+                let ids: Vec<String> = existing(&strings(args, "ids"))
+                    .into_iter()
+                    .filter(|id| lib.items.get(id).is_some_and(|it| action.applies(it.kind, it.duration)))
+                    .collect();
+                if ids.is_empty() {
+                    return ToolOutput::error("沒有符合這個擴充動作條件的項目");
+                }
+                let n = ids.len();
+                self.run_extension(dir, act_id.clone(), ids);
+                ToolOutput::text(format!("已將 {n} 個項目排入擴充動作「{ext_id}/{act_id}」，用 get_status 查看進度"))
+            }
+            "batch_update_items" => {
+                let Some(arr) = args.get("updates").and_then(|v| v.as_array()) else {
+                    return ToolOutput::error("需要 updates 陣列");
+                };
+                if arr.is_empty() || arr.len() > 200 {
+                    return ToolOutput::error("updates 需要 1 到 200 筆項目");
+                }
+                struct ItemPatch {
+                    id: String,
+                    name: Option<String>,
+                    rating: Option<u8>,
+                    add_tags: Vec<String>,
+                    remove_tags: Vec<String>,
+                    annotation: Option<String>,
+                    fields: Vec<(String, String)>,
+                }
+                let mut patches = Vec::with_capacity(arr.len());
+                for (idx, entry) in arr.iter().enumerate() {
+                    let Some(obj) = entry.as_object() else {
+                        return ToolOutput::error(format!("第 {} 筆不是物件", idx + 1));
+                    };
+                    let Some(id) = obj.get("id").and_then(|v| v.as_str()).filter(|id| lib.items.contains_key(*id)).map(str::to_string) else {
+                        return ToolOutput::error(format!("第 {} 筆找不到這個 id", idx + 1));
+                    };
+                    let name = match obj.get("name") {
+                        None => None,
+                        Some(v) => match v.as_str().and_then(|s| clean_text(s, NAME_MAX)) {
+                            Some(n) => Some(n),
+                            None => return ToolOutput::error(format!("第 {} 筆的 name 無效", idx + 1)),
+                        },
+                    };
+                    let rating = match obj.get("rating") {
+                        None => None,
+                        Some(v) => match rating_arg(Some(v)) {
+                            Ok(r) => Some(r),
+                            Err(e) => return ToolOutput::error(format!("第 {} 筆：{e}", idx + 1)),
+                        },
+                    };
+                    let parse_tags = |key: &str| -> Result<Vec<String>, String> {
+                        match obj.get(key) {
+                            None => Ok(Vec::new()),
+                            Some(v) => {
+                                let Some(list) = v.as_array() else {
+                                    return Err(format!("第 {} 筆的 {key} 必須是字串陣列", idx + 1));
+                                };
+                                let mut out = Vec::new();
+                                for t in list {
+                                    let Some(s) = t.as_str().and_then(|s| clean_text(s, TAG_MAX)) else {
+                                        return Err(format!("第 {} 筆的 {key} 含無效標籤", idx + 1));
+                                    };
+                                    out.push(s);
+                                }
+                                Ok(out)
+                            }
+                        }
+                    };
+                    let add_tags = match parse_tags("add_tags") {
+                        Ok(v) => v,
+                        Err(e) => return ToolOutput::error(e),
+                    };
+                    let remove_tags = match parse_tags("remove_tags") {
+                        Ok(v) => v,
+                        Err(e) => return ToolOutput::error(e),
+                    };
+                    let annotation = match obj.get("annotation") {
+                        None => None,
+                        Some(v) => match v.as_str().map(clean_note) {
+                            Some(n) if n.chars().count() <= ANNOTATION_MAX => Some(n),
+                            _ => return ToolOutput::error(format!("第 {} 筆的 annotation 無效或過長", idx + 1)),
+                        },
+                    };
+                    let mut fields = Vec::new();
+                    if let Some(fv) = obj.get("fields") {
+                        let Some(fobj) = fv.as_object() else {
+                            return ToolOutput::error(format!("第 {} 筆的 fields 必須是物件", idx + 1));
+                        };
+                        for (k, v) in fobj {
+                            let Some(key) = clean_text(k, NAME_MAX) else {
+                                return ToolOutput::error(format!("第 {} 筆含無效欄位名稱", idx + 1));
+                            };
+                            let Some(val) = v.as_str().map(clean_note) else {
+                                return ToolOutput::error(format!("第 {} 筆的欄位「{key}」值必須是字串", idx + 1));
+                            };
+                            if val.chars().count() > ANNOTATION_MAX {
+                                return ToolOutput::error(format!("第 {} 筆的欄位「{key}」值過長", idx + 1));
+                            }
+                            fields.push((key, val));
+                        }
+                    }
+                    patches.push(ItemPatch { id, name, rating, add_tags, remove_tags, annotation, fields });
+                }
+                if let Some(lib) = &mut self.lib {
+                    for p in &patches {
+                        for (k, _) in &p.fields {
+                            lib.add_field(k);
+                        }
+                    }
+                }
+                let ids: Vec<String> = patches.iter().map(|p| p.id.clone()).collect();
+                let by_id: std::collections::HashMap<String, ItemPatch> = patches.into_iter().map(|p| (p.id.clone(), p)).collect();
+                let count = ids.len();
+                self.edit_items(&ids, |it| {
+                    if let Some(p) = by_id.get(&it.id) {
+                        if let Some(n) = &p.name {
+                            it.name = n.clone();
+                        }
+                        if let Some(r) = p.rating {
+                            it.rating = r;
+                        }
+                        for t in &p.add_tags {
+                            if !it.tags.contains(t) {
+                                it.tags.push(t.clone());
+                            }
+                        }
+                        if !p.remove_tags.is_empty() {
+                            it.tags.retain(|t| !p.remove_tags.contains(t));
+                        }
+                        if let Some(a) = &p.annotation {
+                            it.annotation = a.clone();
+                        }
+                        for (k, v) in &p.fields {
+                            if v.is_empty() {
+                                it.fields.remove(k);
+                            } else {
+                                it.fields.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                });
+                ToolOutput::text(format!("已批次更新 {count} 個項目"))
+            }
             _ => ToolOutput::error(format!("未知的工具：{name}")),
         }
     }
@@ -1012,6 +1215,50 @@ mod tests {
     }
 
     #[test]
+    fn batch_update_items_validates_all_entries_before_mutating_and_applies_atomically() {
+        let root = std::env::temp_dir().join(format!("orangelink-mcp-batch-{}", crate::model::new_id()));
+        let mut lib = Library::create(&root).unwrap();
+        for id in ["a", "b"] {
+            let it: Item = serde_json::from_value(json!({
+                "id": id, "name": id, "file_name": format!("{id}.png"), "ext": "png", "kind": "image", "size": 1, "width": 1, "height": 1, "added_at": 0, "modified_at": 0
+            }))
+            .unwrap();
+            lib.insert_item(it);
+        }
+        let config = crate::config::Config { mcp_allow_write: true, ..Default::default() };
+        let mut app = App::with_config(&eframe::egui::Context::default(), config);
+        app.lib = Some(lib);
+
+        // Second item has invalid rating -> neither item is modified.
+        let bad = app.mcp_call("batch_update_items", &json!({
+            "updates": [
+                { "id": "a", "rating": 4, "add_tags": ["ok"] },
+                { "id": "b", "rating": 9 }
+            ]
+        }));
+        assert!(bad.is_error);
+        assert_eq!(app.lib.as_ref().unwrap().items["a"].rating, 0);
+        assert!(app.lib.as_ref().unwrap().items["a"].tags.is_empty());
+
+        // Valid batch updates both items cleanly in one step.
+        let ok = app.mcp_call("batch_update_items", &json!({
+            "updates": [
+                { "id": "a", "name": "Alpha", "rating": 5, "add_tags": ["hero"], "fields": { "授權": "商用" } },
+                { "id": "b", "rating": 3, "annotation": "備註" }
+            ]
+        }));
+        assert!(!ok.is_error);
+        let lib = app.lib.as_ref().unwrap();
+        assert_eq!(lib.items["a"].name, "Alpha");
+        assert_eq!(lib.items["a"].rating, 5);
+        assert_eq!(lib.items["a"].tags, vec!["hero"]);
+        assert_eq!(lib.items["a"].fields.get("授權").map(String::as_str), Some("商用"));
+        assert_eq!(lib.items["b"].rating, 3);
+        assert_eq!(lib.items["b"].annotation, "備註");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn clips_and_frames_on_an_item_with_a_damaged_length_do_not_panic() {
         let root = std::env::temp_dir().join(format!("orangelink-mcp-len-{}", crate::model::new_id()));
         let mut lib = Library::create(&root).unwrap();
@@ -1093,7 +1340,7 @@ mod tests {
         assert_eq!(access_of("delete_clip"), Some(Access::Write));
         let mut files: Vec<&str> = names.iter().copied().filter(|n| access_of(n) == Some(Access::Files)).collect();
         files.sort_unstable();
-        assert_eq!(files, ["capture_frame", "export_clip", "find_highlight_candidates", "generate_subtitles", "import_files"]);
+        assert_eq!(files, ["capture_frame", "export_clip", "find_highlight_candidates", "generate_subtitles", "import_files", "run_extension"]);
         assert_eq!(access_of("no_such_tool"), None);
     }
 

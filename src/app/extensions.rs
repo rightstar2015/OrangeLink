@@ -116,6 +116,11 @@ impl App {
     }
 
 
+    /// Trusted and enabled extensions currently loaded.
+    pub(super) fn trusted_extensions(&self) -> Vec<(&std::path::Path, &Manifest)> {
+        self.ext.list.iter().filter_map(|i| usable(&self.config, i).map(|m| (i.dir.as_path(), m))).collect()
+    }
+
     /// The actions offered for an item: (folder, action id, `extension：action`).
     pub fn extension_actions(&self, kind: MediaKind, duration: Option<f64>) -> Vec<(PathBuf, String, String)> {
         let mut out = Vec::new();

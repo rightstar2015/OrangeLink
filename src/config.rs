@@ -276,6 +276,9 @@ pub struct Config {
 
     pub theme: ThemeSetting,
     pub theme_preset: ThemePreset,
+    /// Optional custom accent RGB overriding the active theme preset's accent color.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accent_override: Option<[u8; 3]>,
     pub ui_density: UiDensity,
     pub ui_scale: f32,
     /// The interface language; None follows Windows' display language.
@@ -436,6 +439,7 @@ impl Config {
             SettingsPage::General => {
                 self.theme = d.theme;
                 self.theme_preset = d.theme_preset;
+                self.accent_override = d.accent_override;
                 self.ui_density = d.ui_density;
                 self.ui_scale = d.ui_scale;
                 self.language = d.language;
@@ -561,6 +565,7 @@ impl Default for Config {
             group_by: crate::grouping::GroupBy::None,
             theme: ThemeSetting::Dark,
             theme_preset: ThemePreset::ClassicOrange,
+            accent_override: None,
             ui_density: UiDensity::Standard,
             ui_scale: 1.0,
             language: None,

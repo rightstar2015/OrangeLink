@@ -186,6 +186,7 @@ impl App {
         }
         if c.theme != before.theme
             || c.theme_preset != before.theme_preset
+            || c.accent_override != before.accent_override
             || c.ui_density != before.ui_density
             || self.theme_preview != prev_preview
             || c.ui_scale != before.ui_scale
@@ -257,6 +258,18 @@ impl App {
                             if resp.clicked() {
                                 c.theme_preset = preset;
                             }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t!("強調色"));
+                        let base_accent = preset_tokens(c.theme_preset, is_light).accent;
+                        let mut rgb = c.accent_override.unwrap_or([base_accent.r(), base_accent.g(), base_accent.b()]);
+                        if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                            c.accent_override = Some(rgb);
+                        }
+                        if c.accent_override.is_some() && ui.small_button(t!("恢復主題預設")).clicked() {
+                            c.accent_override = None;
                         }
                     });
                 }

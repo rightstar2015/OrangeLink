@@ -1544,5 +1544,7 @@
  "橫式": "Landscape",
  "直式": "Portrait",
  "方形": "Square",
- "含此欄位或符合值…": "Contains value (or leave empty)…"
+ "含此欄位或符合值…": "Contains value (or leave empty)…",
+ "強調色": "Accent color",
+ "恢復主題預設": "Reset to theme default"
 }

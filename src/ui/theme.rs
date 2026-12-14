@@ -411,6 +411,36 @@ pub(crate) const PILL_BG: Color32 = Color32::from_black_alpha(170);
 static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Active theme preset index (matches `ThemePreset::ALL`).
 static PRESET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// Optional custom accent RGB (`0` = none, otherwise `0xFF_RR_GG_BB`).
+static ACCENT_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn encode_accent(rgb: Option<[u8; 3]>) -> u32 {
+    match rgb {
+        Some([r, g, b]) => 0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
+        None => 0,
+    }
+}
+
+fn decode_accent(v: u32) -> Option<[u8; 3]> {
+    if v & 0xFF00_0000 == 0 {
+        None
+    } else {
+        Some([((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8])
+    }
+}
+
+pub(crate) fn apply_accent(mut t: Tokens, rgb: Option<[u8; 3]>, light: bool) -> Tokens {
+    if let Some([r, g, b]) = rgb {
+        let c = Color32::from_rgb(r, g, b);
+        let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
+        t.accent = c;
+        t.link = c;
+        t.selection_bg = c.gamma_multiply(if light { 0.85 } else { 0.82 });
+        t.selection_fg = if luma > 175.0 { Color32::BLACK } else { Color32::WHITE };
+        t.accent_soft = Color32::from_rgba_unmultiplied(r, g, b, if light { 30 } else { 44 });
+    }
+    t
+}
 
 fn preset_to_u8(p: ThemePreset) -> u8 {
     match p {
@@ -432,9 +462,10 @@ fn preset_from_u8(v: u8) -> ThemePreset {
     }
 }
 
-pub(crate) fn set_theme_state(preset: ThemePreset, light: bool) {
+pub(crate) fn set_theme_state(preset: ThemePreset, light: bool, accent_override: Option<[u8; 3]>) {
     PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
     LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+    ACCENT_OVERRIDE.store(encode_accent(accent_override), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Design tokens for any preset + dark/light pair (used by both the live UI and
@@ -455,11 +486,10 @@ pub(crate) fn preset_tokens(preset: ThemePreset, light: bool) -> &'static Tokens
 }
 
 /// The tokens of the theme on screen.
-pub(crate) fn tokens() -> &'static Tokens {
-    preset_tokens(
-        preset_from_u8(PRESET.load(std::sync::atomic::Ordering::Relaxed)),
-        LIGHT.load(std::sync::atomic::Ordering::Relaxed),
-    )
+pub(crate) fn tokens() -> Tokens {
+    let light = LIGHT.load(std::sync::atomic::Ordering::Relaxed);
+    let base = *preset_tokens(preset_from_u8(PRESET.load(std::sync::atomic::Ordering::Relaxed)), light);
+    apply_accent(base, decode_accent(ACCENT_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)), light)
 }
 
 pub(crate) fn accent() -> Color32 {
@@ -518,13 +548,15 @@ pub fn set_title_bar_dark(frame: &eframe::Frame, dark: bool) {
 
 /// Fonts once, then both themes' styles for the chosen preset and density.
 /// Called at start and whenever the theme, preset, density, or preview changes.
-pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset, density: UiDensity) {
+pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset, density: UiDensity, accent_override: Option<[u8; 3]>) {
     load_fonts(ctx);
     PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
+    ACCENT_OVERRIDE.store(encode_accent(accent_override), std::sync::atomic::Ordering::Relaxed);
     for (theme, light, palette) in [(egui::Theme::Dark, false, MOCHA), (egui::Theme::Light, true, LATTE)] {
         let mut style = (*ctx.style_of(theme)).clone();
         catppuccin_egui::set_style_theme(&mut style, palette);
-        brand(&mut style, preset_tokens(preset, light), density);
+        let tok = apply_accent(*preset_tokens(preset, light), accent_override, light);
+        brand(&mut style, &tok, density);
         ctx.set_style_of(theme, style);
     }
 }
@@ -693,19 +725,21 @@ mod tests {
             }
         }
         let ctx = egui::Context::default();
-        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Compact);
+        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Compact, None);
         let compact = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
         let muji_bg = ctx.style_of(egui::Theme::Light).visuals.panel_fill;
         assert_eq!(muji_bg, MUJI_LIGHT.bg_panel);
-        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Comfortable);
+        apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Comfortable, None);
         let comfortable = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
         assert!(comfortable.x > compact.x && comfortable.y > compact.y);
 
-        set_theme_state(ThemePreset::MujiWarm, true);
+        set_theme_state(ThemePreset::MujiWarm, true, None);
         let muji_r = rounding();
-        set_theme_state(ThemePreset::MonochromePro, true);
+        set_theme_state(ThemePreset::MonochromePro, true, Some([40, 180, 220]));
         let mono_r = rounding();
+        assert_eq!(accent(), Color32::from_rgb(40, 180, 220));
         assert!(muji_r > mono_r, "MujiWarm should have rounder corners than MonochromePro ({muji_r} vs {mono_r})");
-        set_theme_state(ThemePreset::ClassicOrange, false);
+        set_theme_state(ThemePreset::ClassicOrange, false, None);
+        assert_eq!(accent(), DARK.accent);
     }
 }

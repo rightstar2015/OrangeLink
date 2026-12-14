@@ -1531,5 +1531,8 @@
  "介面密度 緊湊 標準 寬鬆 間距": "density compact standard comfortable spacing",
  "介面密度": "UI Density",
  "顯示 {shown} / 共 {total} 個項目": "Showing {shown} of {total} items",
- "切換深色／淺色模式": "Switch dark / light mode"
+ "切換深色／淺色模式": "Switch dark / light mode",
+ "主題：{name}": "Theme: {name}",
+ "檢視：{mode}": "View: {mode}",
+ "介面密度：{density}": "UI Density: {density}"
 }

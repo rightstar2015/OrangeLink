@@ -46,8 +46,20 @@ pub fn entries(query: &str, src: &Sources) -> Vec<Entry> {
         Entry { label: t!("垃圾桶").into(), what: tk!("前往"), action: Action::SetView(View::Trash) },
         Entry { label: t!("匯入檔案…").into(), what: tk!("指令"), action: Action::ImportFiles },
         Entry { label: t!("匯入資料夾…").into(), what: tk!("指令"), action: Action::ImportFolder },
+        Entry { label: t!("從網址下載（yt-dlp）…").into(), what: tk!("指令"), action: Action::OpenYtdlp },
         Entry { label: t!("設定").into(), what: tk!("指令"), action: Action::OpenSettings },
+        Entry { label: t!("快速鍵一覽").into(), what: tk!("指令"), action: Action::ShowShortcuts },
+        Entry { label: t!("切換深色／淺色模式").into(), what: tk!("指令"), action: Action::ToggleDarkLight },
+        Entry { label: t!("檢視：{mode}", mode = t!("格狀")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::Grid) },
+        Entry { label: t!("檢視：{mode}", mode = t!("比例")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::Justified) },
+        Entry { label: t!("檢視：{mode}", mode = t!("清單")), what: tk!("指令"), action: Action::SetViewMode(crate::config::ViewMode::List) },
     ];
+    for preset in ThemePreset::ALL {
+        all.push(Entry { label: t!("主題：{name}", name = preset.label()), what: tk!("指令"), action: Action::SetThemePreset(preset) });
+    }
+    for density in UiDensity::ALL {
+        all.push(Entry { label: t!("介面密度：{density}", density = density.label()), what: tk!("指令"), action: Action::SetUiDensity(density) });
+    }
     for (label, dir, action) in &src.extensions {
         all.push(Entry { label: format!("🧩 {label}"), what: tk!("擴充套件"), action: Action::RunExtension { dir: dir.clone(), action: action.clone(), ids: src.ext_targets.clone() } });
     }
@@ -284,5 +296,16 @@ mod tests {
         s.ext_targets = vec!["i1".into()];
         let found = entries("找精華", &s);
         assert!(matches!(&found[0].action, Action::RunExtension { action, ids, .. } if action == "find" && ids == &["i1"]));
+    }
+
+    #[test]
+    fn ctrl_k_offers_theme_density_view_and_tool_commands() {
+        let s = src(&[], &[], &[]);
+        assert!(entries("無印", &s).iter().any(|e| matches!(e.action, Action::SetThemePreset(ThemePreset::MujiWarm))));
+        assert!(entries("深色", &s).iter().any(|e| matches!(e.action, Action::ToggleDarkLight)));
+        assert!(entries("緊湊", &s).iter().any(|e| matches!(e.action, Action::SetUiDensity(UiDensity::Compact))));
+        assert!(entries("清單", &s).iter().any(|e| matches!(e.action, Action::SetViewMode(crate::config::ViewMode::List))));
+        assert!(entries("yt-dlp", &s).iter().any(|e| matches!(e.action, Action::OpenYtdlp)));
+        assert!(entries("快速鍵", &s).iter().any(|e| matches!(e.action, Action::ShowShortcuts)));
     }
 }

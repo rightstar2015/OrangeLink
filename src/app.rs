@@ -309,6 +309,10 @@ pub enum Action {
     InstallFfmpeg,
     /// The shortcuts window (? or F1).
     ShowShortcuts,
+    SetThemePreset(ThemePreset),
+    ToggleDarkLight,
+    SetUiDensity(UiDensity),
+    SetViewMode(crate::config::ViewMode),
     /// Open the prompt dialog offering the newer GitHub release link.
     ShowUpdatePrompt,
     /// Ctrl+C: selected files to the clipboard.

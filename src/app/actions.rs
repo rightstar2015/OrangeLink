@@ -255,6 +255,27 @@ impl App {
             }
             Action::OpenSettings => self.show_settings = true,
             Action::ShowShortcuts => self.show_shortcuts = true,
+            Action::SetThemePreset(preset) => {
+                self.config.theme_preset = preset;
+                self.theme_preview = None;
+                self.apply_settings(ctx);
+                self.config.save();
+            }
+            Action::ToggleDarkLight => {
+                let dark = ctx.style().visuals.dark_mode;
+                self.config.theme = if dark { ThemeSetting::Light } else { ThemeSetting::Dark };
+                self.apply_settings(ctx);
+                self.config.save();
+            }
+            Action::SetUiDensity(density) => {
+                self.config.ui_density = density;
+                self.apply_settings(ctx);
+                self.config.save();
+            }
+            Action::SetViewMode(mode) => {
+                self.config.view_mode = mode;
+                self.config.save();
+            }
             Action::ShowUpdatePrompt => {
                 if let Some(tag) = self.update.new_version().map(str::to_string) {
                     self.dialog = Some(Dialog::UpdatePrompt { tag });

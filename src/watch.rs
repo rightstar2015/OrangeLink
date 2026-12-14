@@ -7,11 +7,116 @@ use eframe::egui;
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender},
     thread,
     time::{Duration, Instant},
 };
+
+/// Dangerous executable, script, shortcut, and disk-image extensions that watch folders
+/// must never silently auto-import.
+const DANGEROUS_EXTS: &[&str] = &[
+    "bat", "cmd", "com", "cpl", "dll", "exe", "hta", "img", "inf", "ins", "iso", "isp", "js", "jse", "lnk", "msc",
+    "msi", "msp", "mst", "pif", "ps1", "psm1", "reg", "scr", "sct", "shb", "sys", "url", "vb", "vbe", "vbs", "vhd",
+    "vhdx", "ws", "wsc", "wsf", "wsh",
+];
+
+fn lexical_clean(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+fn norm_lower(p: &Path) -> String {
+    let resolved = crate::importer::dunce_abs(p).unwrap_or_else(|_| lexical_clean(p));
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    stripped.trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// Validates that `candidate` is safe to register and monitor as a watch folder.
+/// Blocks drive roots, OS system directories, user home root, AppData, and any
+/// ancestor/descendant overlap with `library_root` (which would cause an infinite import loop).
+pub fn validate_watch_folder(candidate: &Path, library_root: &Path) -> Result<PathBuf, String> {
+    let abs = crate::importer::dunce_abs(candidate).map_err(|_| t!("找不到指定的資料夾").to_string())?;
+    if !abs.is_dir() {
+        return Err(t!("找不到指定的資料夾").to_string());
+    }
+    // Drive root (e.g. C:\) or UNC root: has no parent.
+    if abs.parent().is_none() {
+        return Err(t!("為了安全起見，不能監看整個磁碟根目錄").to_string());
+    }
+    let norm = norm_lower(&abs);
+    let lib_norm = norm_lower(library_root);
+
+    // Block library root itself, any folder inside the library, or any parent containing the library.
+    let same_or_inside = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}\\")) || a.starts_with(&format!("{b}/"));
+    if same_or_inside(&norm, &lib_norm) || same_or_inside(&lib_norm, &norm) {
+        return Err(t!("不能監看資源庫本身或其上層／子資料夾，以免造成無限重複匯入").to_string());
+    }
+
+    // Block OS system directories.
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    let blocked_trees = [
+        PathBuf::from(&windir),
+        PathBuf::from(r"C:\Program Files"),
+        PathBuf::from(r"C:\Program Files (x86)"),
+        PathBuf::from(r"C:\ProgramData"),
+    ];
+    for sys in &blocked_trees {
+        let s = norm_lower(sys);
+        if same_or_inside(&norm, &s) {
+            return Err(t!("為了安全起見，不能監看系統資料夾").to_string());
+        }
+    }
+
+    // Block exact user profile root and AppData roots (subfolders like Downloads/Videos are allowed).
+    for env_key in ["USERPROFILE", "HOME"] {
+        if let Ok(home) = std::env::var(env_key) {
+            if norm == norm_lower(Path::new(&home)) {
+                return Err(t!("不能監看整個使用者家目錄，請改選裡面的特定子資料夾（例如下載或影片）").to_string());
+            }
+        }
+    }
+    for env_key in ["APPDATA", "LOCALAPPDATA"] {
+        if let Ok(appd) = std::env::var(env_key) {
+            let a = norm_lower(Path::new(&appd));
+            if norm == a {
+                return Err(t!("為了安全起見，不能監看整個系統設定資料夾（AppData）").to_string());
+            }
+            let self_dir = norm_lower(&Path::new(&appd).join("OrangeLink"));
+            if same_or_inside(&norm, &self_dir) {
+                return Err(t!("不能監看 OrangeLink 自身的設定資料夾").to_string());
+            }
+        }
+    }
+
+    Ok(abs)
+}
+
+/// Returns true when `path` is safe to auto-import from `watch_root`:
+/// not junk, not a dangerous executable/script/disk-image extension, and does not
+/// escape `watch_root` via symlink or `..`.
+pub fn is_safe_watch_file(path: &Path, watch_root: &Path) -> bool {
+    if crate::media::is_junk(path) {
+        return false;
+    }
+    let ext = crate::media::ext_of(path);
+    if DANGEROUS_EXTS.contains(&ext.as_str()) {
+        return false;
+    }
+    let file_norm = norm_lower(path);
+    let root_norm = norm_lower(watch_root);
+    file_norm == root_norm || file_norm.starts_with(&format!("{root_norm}\\")) || file_norm.starts_with(&format!("{root_norm}/"))
+}
 
 /// How long a path must stay unchanged before it is imported.
 const QUIET: Duration = Duration::from_secs(2);
@@ -90,9 +195,13 @@ fn settle(events: &Receiver<PathBuf>, roots: &[WatchFolder], tx: &Sender<(PathBu
             true
         });
         for p in ready {
-            let link = roots.iter().filter(|w| p.starts_with(&w.path)).max_by_key(|w| w.path.as_os_str().len()).map(|w| w.link);
-            if let Some(link) = link {
-                if tx.send((p, link)).is_err() {
+            let matched = roots.iter().filter(|w| p.starts_with(&w.path)).max_by_key(|w| w.path.as_os_str().len());
+            if let Some(w) = matched {
+                if !is_safe_watch_file(&p, &w.path) {
+                    crate::log::info("watch", format!("安全檢查略過檔案：{}", p.display()));
+                    continue;
+                }
+                if tx.send((p, w.link)).is_err() {
                     return;
                 }
                 ctx.request_repaint();
@@ -157,6 +266,39 @@ mod tests {
         assert_eq!(got, Some((cover, false)), "the finished file arrives while the recording goes on");
         drop(events);
         settler.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_drive_root_system_dirs_and_library_overlap() {
+        let base = std::env::temp_dir().join(format!("orangelink-watch-sec-{}", crate::model::new_id()));
+        let lib = base.join("library");
+        let lib_sub = lib.join("images");
+        let safe = base.join("inbox");
+        std::fs::create_dir_all(&lib_sub).unwrap();
+        std::fs::create_dir_all(&safe).unwrap();
+
+        assert!(validate_watch_folder(&lib, &lib).is_err(), "library root itself must be blocked");
+        assert!(validate_watch_folder(&lib_sub, &lib).is_err(), "subfolder inside library must be blocked");
+        assert!(validate_watch_folder(&base, &lib).is_err(), "ancestor of library must be blocked");
+        assert!(validate_watch_folder(Path::new(r"C:\"), &lib).is_err(), "drive root must be blocked");
+        assert!(validate_watch_folder(Path::new(r"C:\Windows"), &lib).is_err(), "Windows dir must be blocked");
+        assert!(validate_watch_folder(&safe, &lib).is_ok(), "sibling inbox folder should be allowed");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rejects_dangerous_executable_and_script_extensions() {
+        let dir = std::env::temp_dir().join(format!("orangelink-watch-ext-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for bad in ["malware.exe", "run.bat", "script.ps1", "setup.msi", "link.lnk", "disk.iso", "drop.vbs"] {
+            assert!(!is_safe_watch_file(&dir.join(bad), &dir), "{bad} must be rejected");
+        }
+        for ok in ["clip.mp4", "cover.png", "bgm.mp3", "font.ttf"] {
+            assert!(is_safe_watch_file(&dir.join(ok), &dir), "{ok} should be allowed");
+        }
+        assert!(!is_safe_watch_file(&dir.join("..").join("escape.png"), &dir), "traversal outside root must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

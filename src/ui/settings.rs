@@ -9,6 +9,33 @@ use std::cell::Cell;
 /// Server settings apply this long after the last change.
 const APPLY_AFTER: f64 = 0.5;
 
+const FLYING_TOILET_MANIFESTO: &str = "\
+《飛天馬桶教宣言》
+The Manifesto of the Church of the Flying Toilet
+
+一、創世與啟示
+我們堅信，宇宙的終極真理並非誕生於高聳的象牙塔，而是降臨在人類雙腿發麻、手機電量僅剩 7% 的那一刻。當靈感如洪水般湧現，卻沒有任何工具能承接它的重量時，聖座（The Porcelain Throne） 便掙脫了地心引力的束縛，化作潔白的流光升空。
+
+重力只是尚未修復的 Bug，而沖水聲，是宇宙最純粹的格式化音效。
+
+二、本教四大鐵律
+
+萬物皆可沖走，唯獨未存檔的進度不行。 凡是在算圖到 99% 時閃退者，其靈魂將直接進入高維度下水道接受淨化。
+
+拒絕無意義的混亂。 那些把桌面塞滿「新建資料夾 (14)」、「最終版_v2_真的最終版_改.mp4」的異端，終將在尋找素材的無盡輪迴中迷失自我。
+
+敬畏音量鍵。 凡在深夜預覽音效卻未調低音量、導致耳膜與靈魂同時升天者，皆視為已提前面見飛天馬桶尊者。
+
+雙腳離地，思緒起飛。 我們不問你為何點開這個按鈕，只問你今天帶薪上廁所的時間是否已達標。
+
+三、入教儀式
+恭喜你，既然你點開了這個毫無實際功能的「神秘小按鈕」，你的滑鼠游標就已經在不知不覺中完成了入教手續。本教不收香油錢、不辦實體法會，也不對任何因為笑出來而打翻飲料的鍵盤負責。
+
+願你的硬碟永遠不紅，願你的剪輯永遠不卡，願飛天馬桶的潔白羽翼永遠庇佑你的素材庫。
+
+「拉屎是肉體的釋放，飛翔是靈魂的歸宿。阿門，沖水。」
+—— 飛天馬桶教大祭司（兼本軟體不願具名的開發者）敬上";
+
 /// The search box: a setting shows when its words contain what was typed. The
 /// first hit in a category prints the category's name above it.
 struct Filter {
@@ -138,9 +165,11 @@ impl App {
                             let page = self.config.settings_page;
                             ui.label(RichText::new(page.label()).heading());
                             self.settings_page(ui, page, &f, &mut out);
-                            ui.add_space(16.0);
-                            if ui.button(t!("還原此分類的預設值")).clicked() {
-                                out.reset = Some(page);
+                            if page != SettingsPage::About {
+                                ui.add_space(16.0);
+                                if ui.button(t!("還原此分類的預設值")).clicked() {
+                                    out.reset = Some(page);
+                                }
                             }
                         }
                     }));
@@ -342,6 +371,9 @@ impl App {
                     ui.horizontal(|ui| {
                         ui.label(t!("監看資料夾檢查間隔"));
                         ui.add(egui::Slider::new(&mut c.watch_interval_min, 0.5..=60.0).logarithmic(true).suffix(t!(" 分鐘")));
+                        if ui.button(t!("管理監看資料夾…")).clicked() {
+                            out.then = Some(Action::WatchFoldersDialog);
+                        }
                     });
                 }
                 if f.show(ui, t!("刪除 永久刪除 原始檔案 資源回收筒")) {
@@ -682,6 +714,54 @@ impl App {
                         ui.label(RichText::new(t!("只接受本機連線，並需要配對碼。使用時 OrangeLink 需要開著。")).small().weak());
                     }
                 }
+                if f.show(ui, t!("剪輯軟體 NLE Premiere DaVinci Resolve After Effects CapCut 時間軸 橋接 CEP")) {
+                    group(ui, t!("剪輯軟體橋接（NLE 兼容層）"));
+                    ui.label(
+                        RichText::new(t!("透過統一的 NLE 兼容層將素材或已標記的片段直接傳送到剪輯軟體時間軸，並保留未來擴充至其他剪輯軟體的介面。"))
+                            .small()
+                            .weak(),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(t!("目標剪輯軟體"));
+                        egui::ComboBox::from_id_salt("nle-target")
+                            .selected_text(c.nle_target.label())
+                            .show_ui(ui, |ui| {
+                                for kind in crate::nle::NleKind::ALL {
+                                    ui.selectable_value(&mut c.nle_target, kind, kind.label());
+                                }
+                            });
+                        let caps = crate::nle::adapter_for(c.nle_target).capabilities();
+                        let mut tags = Vec::new();
+                        if caps.direct_timeline_bridge {
+                            tags.push("Bridge");
+                        }
+                        if caps.subclip_in_out {
+                            tags.push("In/Out");
+                        }
+                        if caps.xml_sequence {
+                            tags.push("XML");
+                        }
+                        ui.label(RichText::new(tags.join(" · ")).small().monospace().weak());
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(t!("時間軸放置方式"));
+                        egui::ComboBox::from_id_salt("nle-insert-mode")
+                            .selected_text(c.nle_insert_mode.label())
+                            .show_ui(ui, |ui| {
+                                for mode in crate::nle::InsertMode::ALL {
+                                    ui.selectable_value(&mut c.nle_insert_mode, mode, mode.label());
+                                }
+                            });
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t!("產生並開啟 Premiere Pro CEP 面板")).on_hover_text(t!("建立 com.orangelink.nlebridge 擴充資料夾與安裝說明，複製到 Adobe CEP 即可直接插入時間軸")).clicked() {
+                            out.then = Some(Action::InstallPremiereCep);
+                        }
+                        if ui.button(t!("開啟橋接佇列資料夾")).on_hover_text(t!("檢視 NLE 橋接的 inbox（JSON 指令）與 outbox（JSX／XML）")).clicked() {
+                            out.then = Some(Action::OpenNleBridgeFolder);
+                        }
+                    });
+                }
             }
             SettingsPage::Tools => {
                 if f.show(ui, t!("工具檢查 ffmpeg whisper yt-dlp deno")) {
@@ -773,6 +853,85 @@ impl App {
                             let _ = open::that_detached(crate::update::releases_url());
                         }
                     });
+                }
+            }
+            SettingsPage::About => {
+                if f.show(ui, t!("關於 OrangeLink 版本 說明 授權 GitHub 神秘小按鈕")) {
+                    let t = tokens();
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("OrangeLink").size(20.0).strong().color(accent()));
+                        ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).monospace().weak());
+                    });
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::Label::new(
+                            t!("專為創作者、剪輯師與實況精華製作打造的本機素材管理與剪輯工作流工具。採用 Rust 與 egui 打造，無需雲端綁定、單一執行檔即開即用。"),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(8.0);
+                    egui::Frame::none()
+                        .fill(t.bg_elevated)
+                        .stroke(Stroke::new(1.0_f32, t.separator))
+                        .rounding(rounding())
+                        .inner_margin(10.0)
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(RichText::new(t!("核心特色")).strong());
+                            ui.add_space(4.0);
+                            for line in [
+                                t!("• 本機極速檢索：圖片、影片、音訊、字體、已安裝系統字體與 PDF 一站管理"),
+                                t!("• 剪輯軟體橋接：透過 NLE 兼容層直連 Premiere Pro、DaVinci Resolve、After Effects 與拖曳入軌"),
+                                t!("• 直播精華工作台：多片段標記、9:16 裁切框與字幕燒錄預覽、批次合併輸出"),
+                                t!("• 監看資料夾與安全防護：新增檔案自動匯入，內建系統路徑與可執行檔攔截"),
+                                t!("• 多重視覺主題、極簡看圖模式、MCP AI 協作與瀏覽器擷取擴充"),
+                            ] {
+                                ui.add(egui::Label::new(RichText::new(line).small()).wrap());
+                            }
+                        });
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t!("GitHub 專案頁面")).clicked() {
+                            let _ = open::that_detached("https://github.com/rightstar2015/OrangeLink");
+                        }
+                        if ui.button(t!("前往 GitHub Releases")).clicked() {
+                            let _ = open::that_detached(crate::update::releases_url());
+                        }
+                        if ui.button(t!("回報問題…")).clicked() {
+                            let _ = open::that_detached(crate::update::report_url());
+                        }
+                    });
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(t!("授權條款：MIT License · 開發語言：Rust")).small().weak());
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(8.0);
+                    if ui.button("神秘小按鈕").clicked() {
+                        self.mystery_open = !self.mystery_open;
+                    }
+                    if self.mystery_open {
+                        ui.add_space(8.0);
+                        egui::Frame::none()
+                            .fill(t.bg_elevated)
+                            .stroke(Stroke::new(1.0_f32, accent().gamma_multiply(0.5)))
+                            .rounding(rounding())
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.add(egui::Label::new(FLYING_TOILET_MANIFESTO).wrap());
+                                ui.add_space(10.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("正式入教").clicked() {
+                                        self.mystery_joined = true;
+                                    }
+                                    if self.mystery_joined {
+                                        ui.label(RichText::new("🚽").size(20.0));
+                                    }
+                                });
+                            });
+                    }
                 }
             }
         }

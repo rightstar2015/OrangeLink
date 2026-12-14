@@ -13,6 +13,7 @@ pub struct SidebarStats {
     pub trash: usize,
     pub total_size: u64,
     pub by_kind: [usize; 4],
+    pub fonts: usize,
     pub folder_counts: HashMap<String, usize>,
     pub tag_counts: Vec<(String, usize)>,
     pub folder_flat: Vec<(String, String, usize)>,
@@ -42,6 +43,9 @@ impl SidebarStats {
                 s.linked += usize::from(it.source.is_some());
                 let idx = MediaKind::ALL.iter().position(|k| *k == it.kind).unwrap_or(3);
                 s.by_kind[idx] += 1;
+                if crate::font_sample::is_any_font_ext(&it.ext) {
+                    s.fonts += 1;
+                }
             }
         }
         s
@@ -241,6 +245,15 @@ impl App {
                         let label = format!("{}  {}", kind.icon(), kind.label());
                         if nav_row(ui, self.view == view, 0.0, &label, Some(n)).clicked() {
                             self.act(Action::SetView(view));
+                        }
+                    }
+                    if open("類型") {
+                        if nav_row(ui, self.view == View::Fonts, 0.0, t!("🔤  字體"), Some(stats.fonts)).clicked() {
+                            self.act(Action::SetView(View::Fonts));
+                        }
+                        let sys_count = self.installed_fonts.loaded.then_some(self.installed_fonts.fonts.len());
+                        if nav_row(ui, self.view == View::InstalledFonts, 0.0, t!("💻  已安裝字體"), sys_count).clicked() {
+                            self.act(Action::SetView(View::InstalledFonts));
                         }
                     }
 

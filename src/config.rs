@@ -102,10 +102,11 @@ pub enum SettingsPage {
     Integration,
     Tools,
     Advanced,
+    About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 9] = [
+    pub const ALL: [SettingsPage; 10] = [
         SettingsPage::General,
         SettingsPage::ImportDelete,
         SettingsPage::Preview,
@@ -115,6 +116,7 @@ impl SettingsPage {
         SettingsPage::Integration,
         SettingsPage::Tools,
         SettingsPage::Advanced,
+        SettingsPage::About,
     ];
 
     pub fn label(self) -> &'static str {
@@ -128,6 +130,7 @@ impl SettingsPage {
             SettingsPage::Integration => t!("整合"),
             SettingsPage::Tools => t!("工具"),
             SettingsPage::Advanced => t!("進階"),
+            SettingsPage::About => t!("關於"),
         }
     }
 }
@@ -407,6 +410,11 @@ pub struct Config {
     /// Drops of more files than this show counts and options first (0 = never).
     pub import_preview_min: usize,
 
+    /// Preferred NLE target for the compatibility bridge (Premiere Pro, Resolve, AE…).
+    pub nle_target: crate::nle::NleKind,
+    /// How incoming clips are placed in the NLE (playhead, append, or bin only).
+    pub nle_insert_mode: crate::nle::InsertMode,
+
     /// Speech to subtitles: model name and language code.
     pub whisper_model: String,
     pub whisper_language: String,
@@ -495,6 +503,8 @@ impl Config {
                 self.webclip_port = d.webclip_port;
                 self.webclip_max_gb = d.webclip_max_gb;
                 self.webclip_only_origin = d.webclip_only_origin;
+                self.nle_target = d.nle_target;
+                self.nle_insert_mode = d.nle_insert_mode;
             }
             SettingsPage::Tools => {
                 self.ffmpeg_dir = d.ffmpeg_dir;
@@ -508,6 +518,7 @@ impl Config {
                 self.viewer_info = d.viewer_info;
                 self.clip_sort = d.clip_sort;
             }
+            SettingsPage::About => {}
         }
     }
 }
@@ -633,6 +644,8 @@ impl Default for Config {
             video_encoder: VideoEncoder::Auto,
             export_presets: default_export_presets(),
             last_export_preset: None,
+            nle_target: crate::nle::NleKind::PremierePro,
+            nle_insert_mode: crate::nle::InsertMode::AtPlayhead,
             whisper_model: "small".into(),
             whisper_language: "auto".into(),
             unread_file: false,

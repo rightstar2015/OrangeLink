@@ -1,5 +1,6 @@
 mod cell;
 mod compare;
+mod fonts;
 mod grid;
 mod hits;
 mod inspector;
@@ -15,6 +16,7 @@ pub(crate) use theme::*;
 
 pub use compare::Compare;
 pub(crate) use compare::comparable;
+pub use fonts::InstalledFontsState;
 pub use preview::{SignalPlotCache, TimeView};
 pub use sidebar::SidebarStats;
 pub use smooth_scroll::Glide;
@@ -810,6 +812,7 @@ impl App {
                 window(t!("監看資料夾")).show(ctx, |ui| {
                     ui.set_max_width(460.0);
                     ui.label(RichText::new(t!("每 {interval} 分鐘檢查一次，自動匯入新加入的檔案（例如錄影或輸出資料夾）。", interval = format!("{:.0}", interval))).small().weak());
+                    ui.label(RichText::new(t!("🛡 安全檢查已啟用：自動攔截可執行檔／腳本，並禁止監看系統資料夾與資源庫本身。")).small().color(good()));
                     ui.add_space(4.0);
                     if folders.is_empty() {
                         ui.label(RichText::new(t!("尚未設定")).weak());
@@ -869,8 +872,15 @@ impl App {
                         lib.remove_watch_folder(&p);
                     }
                     if let Some(p) = add {
-                        lib.add_watch_folder(p, *link);
-                        scan = true;
+                        match crate::watch::validate_watch_folder(&p, &lib.root) {
+                            Ok(safe_path) => {
+                                lib.add_watch_folder(safe_path, *link);
+                                scan = true;
+                            }
+                            Err(reason) => {
+                                self.toast(t!("無法加入監看資料夾：{reason}", reason));
+                            }
+                        }
                     }
                 }
                 if scan {

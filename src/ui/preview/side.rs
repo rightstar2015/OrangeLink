@@ -222,6 +222,11 @@ impl App {
                                         pending.push(Action::ExportClip(id.to_string(), c.id.clone(), p));
                                     }
                                 });
+                                let nle_label = t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label());
+                                if ui.button(nle_label).clicked() {
+                                    pending.push(Action::SendToNle { ids: vec![id.to_string()], clip: Some((id.to_string(), c.id.clone())) });
+                                    ui.close_menu();
+                                }
                                 if ui.button(t!("重新命名")).clicked() {
                                     self.clip_ui.renaming = Some(InlineEdit::new(c.id.clone(), c.name.clone(), false));
                                     ui.close_menu();

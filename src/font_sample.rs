@@ -7,9 +7,63 @@ use std::path::Path;
 
 /// Font files drawn here; others (.woff, .fon) keep Windows' thumbnail.
 pub const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc"];
+/// All font file extensions recognized by the "字體" library filter.
+pub const ALL_FONT_EXTS: &[&str] = &["ttf", "otf", "ttc", "woff", "woff2", "fon"];
 
 pub fn is_font(path: &Path) -> bool {
     FONT_EXTS.contains(&crate::media::ext_of(path).as_str())
+}
+
+pub fn is_any_font_ext(ext: &str) -> bool {
+    ALL_FONT_EXTS.contains(&ext.to_ascii_lowercase().as_str())
+}
+
+/// Metadata for a font file installed on the local operating system.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemFontInfo {
+    pub name: String,
+    pub path: std::path::PathBuf,
+    pub ext: String,
+    pub size: u64,
+}
+
+/// Scans standard Windows system & per-user font directories for installed fonts.
+pub fn scan_installed_fonts() -> Vec<SystemFontInfo> {
+    let mut dirs = Vec::new();
+    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+    dirs.push(std::path::PathBuf::from(windir).join("Fonts"));
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(std::path::PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+    }
+    scan_fonts_in_dirs(&dirs)
+}
+
+/// Scans `dirs` (non-recursively) for font files, deduplicated and sorted by name.
+pub fn scan_fonts_in_dirs(dirs: &[std::path::PathBuf]) -> Vec<SystemFontInfo> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let ext = crate::media::ext_of(&path);
+            if !is_any_font_ext(&ext) {
+                continue;
+            }
+            let key = path.to_string_lossy().to_lowercase();
+            if !seen.insert(key) {
+                continue;
+            }
+            let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(SystemFontInfo { name, path, ext, size });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.ext.cmp(&b.ext)));
+    out
 }
 
 /// Sample lines, best first: each is used when the font has its characters.
@@ -39,6 +93,10 @@ fn covers(font: &FontRef, line: &str) -> bool {
 
 /// Draws `line` with its baseline at `y`, from `x`; stops at `max_x`.
 fn draw_line(img: &mut RgbaImage, font: &FontRef, px: f32, x: f32, y: f32, max_x: f32, line: &str) {
+    draw_line_colored(img, font, px, (x, y), max_x, line, INK);
+}
+
+fn draw_line_colored(img: &mut RgbaImage, font: &FontRef, px: f32, (x, y): (f32, f32), max_x: f32, line: &str, ink: Rgba<u8>) {
     let scaled = font.as_scaled(PxScale::from(px));
     let mut caret = x;
     let mut last = None;
@@ -62,13 +120,34 @@ fn draw_line(img: &mut RgbaImage, font: &FontRef, px: f32, x: f32, y: f32, max_x
                 let p = img.get_pixel_mut(px_x as u32, px_y as u32);
                 let a = cover.clamp(0.0, 1.0);
                 for i in 0..3 {
-                    p.0[i] = (p.0[i] as f32 * (1.0 - a) + INK.0[i] as f32 * a).round() as u8;
+                    p.0[i] = (p.0[i] as f32 * (1.0 - a) + ink.0[i] as f32 * a).round() as u8;
                 }
             });
         }
         caret += advance;
         last = Some(id);
     }
+}
+
+/// Renders a single-line live preview of `text` in the given font at `px` size.
+/// Falls back to a covered sample line when the font lacks glyphs for `text`.
+pub fn render_preview_line(bytes: &[u8], text: &str, px: f32, width: u32, dark: bool) -> Option<RgbaImage> {
+    let font = parse(bytes)?;
+    let has_any_glyph = !text.trim().is_empty() && text.chars().any(|c| !c.is_whitespace() && font.glyph_id(c).0 != 0);
+    let line = if has_any_glyph {
+        text
+    } else {
+        SPECIMEN_LINES.iter().copied().find(|l| covers(&font, l)).unwrap_or("Aa Bb Cc 123")
+    };
+    let scaled = font.as_scaled(PxScale::from(px));
+    let line_h = (scaled.ascent() - scaled.descent() + scaled.line_gap()).max(px);
+    let pad = 10.0;
+    let height = (line_h + pad * 2.0).ceil().clamp(28.0, 220.0) as u32;
+    let bg = if dark { Rgba([34, 34, 38, 255]) } else { PAPER };
+    let ink = if dark { Rgba([238, 238, 242, 255]) } else { INK };
+    let mut img = RgbaImage::from_pixel(width.max(120), height, bg);
+    draw_line_colored(&mut img, &font, px, (pad, pad + scaled.ascent()), width as f32 - pad, line, ink);
+    Some(img)
 }
 
 /// Lines of the font's own sample text, one per `(text, size)`, on paper.
@@ -146,5 +225,31 @@ mod tests {
         assert!(thumbnail(b"not a font", 360).is_none());
         assert!(specimen(&[], 1200).is_none());
         assert!(is_font(Path::new("a/B.TTF")) && is_font(Path::new("x.otf")) && !is_font(Path::new("x.woff")));
+        assert!(is_any_font_ext("woff2") && is_any_font_ext("TTF") && !is_any_font_ext("png"));
+    }
+
+    #[test]
+    fn preview_line_renders_for_dark_and_light() {
+        let Some(bytes) = some_font() else { return };
+        let light = render_preview_line(&bytes, "OrangeLink 123", 32.0, 600, false).expect("light preview");
+        let dark = render_preview_line(&bytes, "OrangeLink 123", 32.0, 600, true).expect("dark preview");
+        assert_eq!(light.width(), 600);
+        assert_eq!(dark.width(), 600);
+        assert!(light.pixels().any(|p| p.0[0] < 120));
+        assert!(dark.pixels().any(|p| p.0[0] > 180));
+    }
+
+    #[test]
+    fn scan_fonts_in_dirs_deduplicates_and_filters() {
+        let dir = std::env::temp_dir().join(format!("orangelink-fonts-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Alpha.ttf"), b"a").unwrap();
+        std::fs::write(dir.join("beta.otf"), b"b").unwrap();
+        std::fs::write(dir.join("readme.txt"), b"c").unwrap();
+        let found = scan_fonts_in_dirs(&[dir.clone(), dir.clone()]);
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].name, "Alpha");
+        assert_eq!(found[1].name, "beta");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

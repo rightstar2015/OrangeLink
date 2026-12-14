@@ -456,6 +456,62 @@ impl App {
                 self.export_premiere_xml(ids);
             }
             Action::ExportPremiereXmlFor(ids) => self.export_premiere_xml(ids),
+            Action::SendToNle { ids, clip } => {
+                let Some(lib) = &self.lib else { return };
+                let mut payloads = Vec::new();
+                if let Some((item_id, clip_id)) = clip {
+                    if let Some(it) = lib.items.get(&item_id) {
+                        if let Some(c) = it.clips.iter().find(|c| c.id == clip_id) {
+                            payloads.push(crate::nle::NleClipPayload::from_clip(lib, it, c));
+                        }
+                    }
+                } else {
+                    for id in &ids {
+                        if let Some(it) = lib.items.get(id) {
+                            if crate::premiere::is_exportable(lib, it) {
+                                payloads.push(crate::nle::NleClipPayload::from_item(lib, it));
+                            }
+                        }
+                    }
+                }
+                let target = self.config.nle_target;
+                let req = crate::nle::NleRequest::new(target, self.config.nle_insert_mode, lib.name(), payloads);
+                match crate::nle::send_request(&req) {
+                    Ok(res) => {
+                        if let Some(job) = &res.bridge_job {
+                            crate::log::info("nle", format!("queued {} clip(s) -> {}", res.clip_count, job.display()));
+                        }
+                        let used: Vec<String> = req.clips.iter().map(|c| c.item_id.clone()).collect();
+                        self.mark_used(&used);
+                        if let Some(artifact) = res.artifact.filter(|_| matches!(res.target, crate::nle::NleKind::DavinciResolve | crate::nle::NleKind::GenericXml)) {
+                            self.toast_with(
+                                t!("已透過 NLE 橋接準備 {n} 個素材給 {nle}", n = res.clip_count, nle = res.target.label()),
+                                t!("開啟輸出檔"),
+                                Action::RevealPath(artifact),
+                            );
+                        } else {
+                            self.toast_with(
+                                t!("已傳送 {n} 個素材到 {nle} 橋接佇列", n = res.clip_count, nle = res.target.label()),
+                                t!("開啟橋接資料夾"),
+                                Action::OpenNleBridgeFolder,
+                            );
+                        }
+                    }
+                    Err(e) => self.toast(t!("傳送到剪輯軟體失敗：{e}", e)),
+                }
+            }
+            Action::InstallPremiereCep => match crate::nle::write_premiere_cep_extension() {
+                Ok(dir) => {
+                    let _ = open::that_detached(&dir);
+                    self.toast(t!("已產生 Premiere Pro CEP 擴充面板並開啟資料夾"));
+                }
+                Err(e) => self.toast(t!("無法產生 Premiere CEP 面板：{e}", e)),
+            },
+            Action::OpenNleBridgeFolder => {
+                let dir = crate::nle::bridge_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let _ = open::that_detached(&dir);
+            }
             Action::VolumeChanged => self.apply_volume(),
             Action::Undo => self.restore_items(false),
             Action::Redo => self.restore_items(true),

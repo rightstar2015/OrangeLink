@@ -128,6 +128,10 @@ pub enum View {
     Trash,
     Folder(String),
     Kind(MediaKind),
+    /// Library items with font file extensions (.ttf, .otf, .ttc, .woff, .woff2, .fon).
+    Fonts,
+    /// Dedicated browser for fonts installed on this computer.
+    InstalledFonts,
     Smart(String),
     /// A fixed, ordered list of items (similarity / duplicate results).
     /// `groups` are the lengths of consecutive runs shown as groups (empty:
@@ -365,6 +369,12 @@ pub enum Action {
     ExportPremiereXml,
     /// Export exactly these items (right-click menu).
     ExportPremiereXmlFor(Vec<String>),
+    /// Dispatch selected items (or one marked clip) through the NLE compatibility layer.
+    SendToNle { ids: Vec<String>, clip: Option<(String, String)> },
+    /// Generate & open the bundled Premiere Pro CEP bridge extension folder.
+    InstallPremiereCep,
+    /// Open the NLE bridge queue/outbox folder.
+    OpenNleBridgeFolder,
     RegenerateThumbnails(Vec<String>),
     VolumeChanged,
     Undo,
@@ -963,6 +973,11 @@ pub struct App {
     pub cell_origin: Cell<egui::Pos2>,
     hover_since: (Option<String>, f64),
     pub preview: Option<HoverPreview>,
+    /// System installed fonts browser state.
+    pub installed_fonts: crate::ui::InstalledFontsState,
+    /// Easter egg state inside Settings -> About.
+    pub mystery_open: bool,
+    pub mystery_joined: bool,
     /// Undo and redo.
     edits: undo::Edits,
     /// Similarity results: the view's label, the item compared to (if one), and
@@ -1210,6 +1225,9 @@ impl App {
             cell_origin: Cell::new(egui::Pos2::ZERO),
             hover_since: (None, 0.0),
             preview: None,
+            installed_fonts: crate::ui::InstalledFontsState::default(),
+            mystery_open: false,
+            mystery_joined: false,
             edits: undo::Edits::default(),
             dupes: DupSearch::default(),
             files: file_jobs::FileJobs::default(),
@@ -2812,8 +2830,16 @@ impl eframe::App for App {
                     .show(ctx, |ui| crate::ui::in_dark_viewer(ui, |ui| self.viewer_ui(ui)));
             } else {
                 self.sidebar(ctx);
-                self.inspector(ctx);
-                egui::CentralPanel::default().show(ctx, |ui| self.grid_ui(ui));
+                if self.view != View::InstalledFonts {
+                    self.inspector(ctx);
+                }
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    if self.view == View::InstalledFonts {
+                        self.installed_fonts_ui(ui);
+                    } else {
+                        self.grid_ui(ui);
+                    }
+                });
             }
             self.drag_overlay(ctx);
         }

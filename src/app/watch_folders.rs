@@ -61,7 +61,18 @@ impl App {
     /// Keeps the file system watcher in step with the library's watch folders, and
     /// imports the files it reports once nothing else is importing.
     pub(super) fn poll_watcher(&mut self, ctx: &egui::Context) {
-        let want: Vec<WatchFolder> = self.lib.as_ref().map(|l| l.meta.watch_folders.iter().filter(|w| w.path.is_dir()).cloned().collect()).unwrap_or_default();
+        let want: Vec<WatchFolder> = self
+            .lib
+            .as_ref()
+            .map(|l| {
+                l.meta
+                    .watch_folders
+                    .iter()
+                    .filter(|w| crate::watch::validate_watch_folder(&w.path, &l.root).is_ok())
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
         // Only the paths and modes matter to the watcher, not the rules.
         let key = |v: &[WatchFolder]| v.iter().map(|w| (w.path.clone(), w.link)).collect::<Vec<_>>();
         if self.watch.watcher.as_ref().map(|w| key(&w.folders)) != Some(key(&want)) {
@@ -83,11 +94,25 @@ impl App {
             let mut paths: Vec<PathBuf> = batch.into_iter().map(|(p, _)| p).collect();
             paths.dedup();
             let Some(w) = first else { return };
+            paths.retain(|p| crate::watch::is_safe_watch_file(p, &w.path));
+            if paths.is_empty() {
+                return;
+            }
             self.start_import(ctx, paths, w.link, w.folder, w.tags, true);
             return;
         }
         if let Some(w) = self.watch.scan_queue.pop() {
-            self.start_import(ctx, vec![w.path], w.link, w.folder, w.tags, true);
+            // Collect only safe files inside the watch folder during periodic scans as well.
+            let mut safe_files = Vec::new();
+            for entry in walkdir::WalkDir::new(&w.path).follow_links(false).into_iter().flatten() {
+                let p = entry.path();
+                if p.is_file() && crate::watch::is_safe_watch_file(p, &w.path) {
+                    safe_files.push(p.to_path_buf());
+                }
+            }
+            if !safe_files.is_empty() {
+                self.start_import(ctx, safe_files, w.link, w.folder, w.tags, true);
+            }
         }
     }
 
@@ -95,7 +120,7 @@ impl App {
     pub(super) fn scan_watch_folders(&mut self, _ctx: &egui::Context) {
         self.watch.last_scan = self.now;
         let Some(lib) = &self.lib else { return };
-        for w in lib.meta.watch_folders.iter().filter(|w| w.path.is_dir()) {
+        for w in lib.meta.watch_folders.iter().filter(|w| crate::watch::validate_watch_folder(&w.path, &lib.root).is_ok()) {
             if !self.watch.scan_queue.iter().any(|q| q.path == w.path) {
                 self.watch.scan_queue.insert(0, w.clone());
             }

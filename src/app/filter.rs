@@ -54,6 +54,8 @@ pub(super) fn in_view(view: &View, everywhere: bool, it: &Item) -> bool {
         View::Untagged => it.tags.is_empty(),
         View::Folder(f) => it.folders.contains(f),
         View::Kind(k) => it.kind == *k,
+        View::Fonts => crate::font_sample::is_any_font_ext(&it.ext),
+        View::InstalledFonts => false,
     }
 }
 

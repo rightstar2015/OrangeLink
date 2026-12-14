@@ -80,6 +80,14 @@ impl App {
                             sep(ui);
                             ui.label(RichText::new(format!("{} {}", k.icon(), k.label())).small().strong().color(accent()));
                         }
+                        View::Fonts => {
+                            sep(ui);
+                            ui.label(RichText::new(t!("🔤  字體")).small().strong().color(accent()));
+                        }
+                        View::InstalledFonts => {
+                            sep(ui);
+                            ui.label(RichText::new(t!("💻  已安裝字體")).small().strong().color(accent()));
+                        }
                         View::Uncategorized => {
                             sep(ui);
                             ui.label(RichText::new(t!("📥  未分類")).small().strong().color(accent()));
@@ -546,6 +554,8 @@ impl App {
             View::Uncategorized => out.push(t!("未分類").into()),
             View::Untagged => out.push(t!("未標籤").into()),
             View::Kind(k) => out.push(t!("類型 {label}", label = k.label())),
+            View::Fonts => out.push(t!("字體").into()),
+            View::InstalledFonts => out.push(t!("已安裝字體").into()),
             _ => out.push(t!("目前選的資料夾或分類").into()),
         }
         out
@@ -1058,6 +1068,13 @@ impl App {
         if only_this(ui.button(t!("在檔案總管中顯示"))).clicked() {
             self.act(Action::ShowInExplorer(id.to_string()));
             ui.close_menu();
+        }
+        if !trash && targets.iter().any(|tid| lib.items.get(tid).is_some_and(|it| crate::premiere::is_exportable(lib, it))) {
+            let nle_label = t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label());
+            if ui.button(nle_label).on_hover_text(t!("透過 NLE 兼容層傳送到剪輯軟體時間軸（可在設定 → 整合切換目標剪輯軟體）")).clicked() {
+                self.act(Action::SendToNle { ids: targets.clone(), clip: None });
+                ui.close_menu();
+            }
         }
         if menu_item(ui, t!("複製檔案"), "Ctrl+C").clicked() {
             self.act(Action::CopyFiles);

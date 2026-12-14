@@ -26,6 +26,7 @@ mod media;
 #[cfg(windows)]
 mod mf_player;
 mod model;
+mod nle;
 mod pdf;
 mod player;
 mod premiere;

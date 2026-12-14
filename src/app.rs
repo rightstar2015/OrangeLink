@@ -448,7 +448,7 @@ pub enum Dialog {
     Unreadable,
     SmartFolderName { rename: Option<String>, name: String, parent: Option<String>, group: bool },
     TagGroupName { rename: Option<String>, name: String, tag: Option<String> },
-    BatchRename { ids: Vec<String>, pattern: String, start: usize },
+    BatchRename { ids: Vec<String>, pattern: String, start: usize, find: String, replace: String },
     /// `tags` holds the tag text being typed per watch folder.
     /// `missing`: watch folders not found when the dialog opened, checked then
     /// rather than every frame (an offline network drive stalls each check).
@@ -3247,9 +3247,10 @@ impl App {
         }
     }
 
-    /// Applies a rename pattern: `{name}` original name, `{n}` running number.
+    /// Applies a rename pattern: `{name}` original name (after optional find/replace),
+    /// `{n}` running number, `{date}` YYYYMMDD, `{w}x{h}` dimensions, `{ext}` extension.
     /// Returns `(id, old_name, new_name)` for each existing item.
-    pub fn batch_rename_preview(&self, ids: &[String], pattern: &str, start: usize) -> Vec<(String, String, String)> {
+    pub fn batch_rename_preview(&self, ids: &[String], pattern: &str, start: usize, find: &str, replace: &str) -> Vec<(String, String, String)> {
         let Some(lib) = &self.lib else { return Vec::new() };
         let width = (start + ids.len()).to_string().len().max(2);
         ids.iter()
@@ -3257,13 +3258,24 @@ impl App {
             .enumerate()
             .map(|(i, it)| {
                 let n = format!("{:0width$}", start + i);
-                (it.id.clone(), it.name.clone(), pattern.replace("{name}", &it.name).replace("{n}", &n))
+                let base = if find.is_empty() { it.name.clone() } else { it.name.replace(find, replace) };
+                let date = chrono::DateTime::from_timestamp(it.added_at, 0)
+                    .map(|dt| dt.format("%Y%m%d").to_string())
+                    .unwrap_or_default();
+                let dim = if it.width > 0 && it.height > 0 { format!("{}x{}", it.width, it.height) } else { String::new() };
+                let out = pattern
+                    .replace("{name}", &base)
+                    .replace("{n}", &n)
+                    .replace("{date}", &date)
+                    .replace("{w}x{h}", &dim)
+                    .replace("{ext}", &it.ext);
+                (it.id.clone(), it.name.clone(), out)
             })
             .collect()
     }
 
-    pub fn apply_batch_rename(&mut self, ids: Vec<String>, pattern: String, start: usize) {
-        let names = self.batch_rename_preview(&ids, &pattern, start);
+    pub fn apply_batch_rename(&mut self, ids: Vec<String>, pattern: String, start: usize, find: String, replace: String) {
+        let names = self.batch_rename_preview(&ids, &pattern, start, &find, &replace);
         if names.is_empty() {
             return;
         }
@@ -4697,7 +4709,7 @@ mod tests {
         app.lib = Some(lib);
 
         // Missing ID in the middle must not shift names onto the wrong item.
-        app.apply_batch_rename(vec!["a".into(), "gone".into(), "b".into()], "{name}_{n}".into(), 1);
+        app.apply_batch_rename(vec!["a".into(), "gone".into(), "b".into()], "{name}_{n}".into(), 1, String::new(), String::new());
         let lib = app.lib.as_ref().unwrap();
         assert_eq!(lib.items["a"].name, "甲_01");
         assert_eq!(lib.items["b"].name, "乙_02");
@@ -4707,6 +4719,19 @@ mod tests {
         let lib = app.lib.as_ref().unwrap();
         assert_eq!(lib.items["a"].name, "甲");
         assert_eq!(lib.items["b"].name, "乙");
+
+        // Placeholders {date}, {w}x{h}, {ext} and find/replace work together.
+        {
+            let lib = app.lib.as_mut().unwrap();
+            let it = lib.items.get_mut("a").unwrap();
+            it.name = "draft_hero".into();
+            it.width = 1920;
+            it.height = 1080;
+            it.ext = "png".into();
+            it.added_at = 1_700_000_000; // 2023-11-14 UTC
+        }
+        let preview = app.batch_rename_preview(&["a".into()], "{date}_{name}_{w}x{h}_{ext}_{n}", 1, "draft_", "final_");
+        assert_eq!(preview[0].2, "20231114_final_hero_1920x1080_png_01");
         assert!(app.can_redo());
 
         app.restore_items(true);

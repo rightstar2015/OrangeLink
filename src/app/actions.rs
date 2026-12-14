@@ -732,7 +732,13 @@ impl App {
             }
             Action::BatchRename(ids) => {
                 if !ids.is_empty() {
-                    self.dialog = Some(Dialog::BatchRename { ids, pattern: "{name}_{n}".into(), start: 1 });
+                    self.dialog = Some(Dialog::BatchRename {
+                        ids,
+                        pattern: "{name}_{n}".into(),
+                        start: 1,
+                        find: String::new(),
+                        replace: String::new(),
+                    });
                 }
             }
             Action::ToggleSlideshow => {

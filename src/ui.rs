@@ -719,14 +719,14 @@ impl App {
                     });
                 });
             }
-            Dialog::BatchRename { ids, pattern, start } => {
-                let preview = self.batch_rename_preview(ids, pattern, *start);
+            Dialog::BatchRename { ids, pattern, start, find, replace } => {
+                let preview = self.batch_rename_preview(ids, pattern, *start, find, replace);
                 window(t!("批次重新命名")).show(ctx, |ui| {
-                    ui.set_max_width(400.0);
+                    ui.set_max_width(440.0);
                     ui.label(t!("{n} 個項目", n = ids.len()));
                     ui.horizontal(|ui| {
                         ui.label(t!("格式"));
-                        let r = ui.add(TextEdit::singleline(pattern).desired_width(240.0));
+                        let r = ui.add(TextEdit::singleline(pattern).desired_width(280.0));
                         if focus_once {
                             r.request_focus();
                         }
@@ -734,15 +734,29 @@ impl App {
                             commit = true;
                         }
                     });
+                    ui.horizontal_wrapped(|ui| {
+                        for tok in ["{name}", "{n}", "{date}", "{w}x{h}", "{ext}"] {
+                            if ui.small_button(RichText::new(tok).monospace()).clicked() {
+                                pattern.push_str(tok);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(t!("尋找"));
+                        ui.add(TextEdit::singleline(find).desired_width(120.0));
+                        ui.label(t!("取代為"));
+                        ui.add(TextEdit::singleline(replace).desired_width(120.0));
+                    });
                     ui.horizontal(|ui| {
                         ui.label(t!("起始編號"));
                         ui.add(egui::DragValue::new(start).range(0..=99999));
                     });
-                    ui.label(RichText::new(t!("{name} = 原名稱，{n} = 流水號。只改顯示名稱，不改硬碟上的檔名。")).small().weak());
+                    ui.label(RichText::new(t!("{name} 原名稱、{n} 流水號、{date} 日期、{w}x{h} 尺寸、{ext} 副檔名。只改顯示名稱，不改硬碟上的檔名。")).small().weak());
                     ui.add_space(4.0);
-                    ScrollArea::vertical().id_salt("batch-rename-preview").max_height(140.0).show(ui, |ui| {
+                    ScrollArea::vertical().id_salt("batch-rename-preview").max_height(150.0).show(ui, |ui| {
                         for (_, old, new) in &preview {
-                            ui.label(RichText::new(format!("{old}  →  {new}")).small());
+                            let color = if old != new { accent() } else { tokens().text_muted };
+                            ui.label(RichText::new(format!("{old}  →  {new}")).small().color(color));
                         }
                     });
                     ui.add_space(4.0);
@@ -1131,7 +1145,7 @@ impl App {
                 Dialog::Confirm { on_yes, .. } => self.apply_confirmed(on_yes),
                 Dialog::SmartFolderName { rename, name, parent, group } => self.apply_smart_folder_dialog(rename, name, parent, group),
                 Dialog::TagGroupName { rename, name, tag } => self.apply_tag_group_dialog(rename, name, tag),
-                Dialog::BatchRename { ids, pattern, start } => self.apply_batch_rename(ids, pattern, start),
+                Dialog::BatchRename { ids, pattern, start, find, replace } => self.apply_batch_rename(ids, pattern, start, find, replace),
                 Dialog::FieldName { rename, name } => self.apply_field_dialog(rename, name),
                 Dialog::WatchFolders { .. } | Dialog::Backups(_) | Dialog::Unreadable | Dialog::Integrity(_) => {}
                 Dialog::UpdatePrompt { tag } => {

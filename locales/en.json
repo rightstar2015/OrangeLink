@@ -619,7 +619,7 @@
  "批次重新命名": "Batch rename",
  "格式": "Pattern",
  "起始編號": "Start number",
- "{name} = 原名稱，{n} = 流水號。只改顯示名稱，不改硬碟上的檔名。": "{name} = original name, {n} = sequence number. Only the display name changes, not the file name on disk.",
+ "{name} 原名稱、{n} 流水號、{date} 日期、{w}x{h} 尺寸、{ext} 副檔名。只改顯示名稱，不改硬碟上的檔名。": "{name} original, {n} number, {date} date, {w}x{h} size, {ext} extension. Display name only, disk file unchanged.",
  "套用": "Apply",
  "監看資料夾": "Watch folders",
  "每 {interval} 分鐘檢查一次，自動匯入新加入的檔案（例如錄影或輸出資料夾）。": "Checked every {interval} minutes; new files are imported automatically (for example a recording or export folder).",

@@ -1555,5 +1555,12 @@
  "輸出檔案太多（{n} 個，最多 {FILES_MAX} 個）": "Too many output files ({n}, max {FILES_MAX})",
  "第 {n} 個輸出檔案不存在：{path}": "Output file #{n} does not exist: {path}",
  "第 {n} 個輸出檔案路徑無效：{e}": "Output file #{n} has an invalid path: {e}",
- "「{name}」：「{label}」產出了 {n} 個檔案，匯入中{message}": "\"{name}\": \"{label}\" produced {n} file(s), importing{message}"
+ "「{name}」：「{label}」產出了 {n} 個檔案，匯入中{message}": "\"{name}\": \"{label}\" produced {n} file(s), importing{message}",
+ "圖片轉檔／縮放匯出…": "Convert / resize images…",
+ "圖片轉檔／縮放匯出": "Convert & Resize Images",
+ "轉換 {n} 張圖片": "Convert {n} image(s)",
+ "JPG 品質": "JPG quality",
+ "最大邊長（0 = 原尺寸）": "Max edge px (0 = original)",
+ "選擇輸出資料夾並開始…": "Choose folder & start…",
+ "選取的項目中沒有可轉換的圖片": "No convertible images in selection"
 }

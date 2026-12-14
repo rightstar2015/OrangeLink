@@ -261,6 +261,13 @@ impl App {
                                         self.act(Action::ExportSelected);
                                         ui.close_menu();
                                     }
+                                    let has_img = self.lib.as_ref().is_some_and(|l| {
+                                        ids.iter().any(|id| l.items.get(id).is_some_and(|it| it.kind == MediaKind::Image && crate::imaging::SUPPORTED_EXTS.contains(&it.ext.as_str())))
+                                    });
+                                    if has_img && ui.button(t!("圖片轉檔／縮放匯出…")).clicked() {
+                                        self.act(Action::OpenConvertImages(ids.clone()));
+                                        ui.close_menu();
+                                    }
                                     if ui.button(t!("Premiere 用 XML（{n} 個）…", n)).clicked() {
                                         self.act(Action::ExportPremiereXmlFor(ids.clone()));
                                         ui.close_menu();
@@ -1208,6 +1215,13 @@ impl App {
         ui.menu_button(t!("匯出"), |ui| {
             if ui.button(t!("匯出檔案…")).clicked() {
                 self.act(Action::ExportSelected);
+                ui.close_menu();
+            }
+            let has_img = self.lib.as_ref().is_some_and(|l| {
+                targets.iter().any(|id| l.items.get(id).is_some_and(|it| it.kind == MediaKind::Image && crate::imaging::SUPPORTED_EXTS.contains(&it.ext.as_str())))
+            });
+            if has_img && ui.button(t!("圖片轉檔／縮放匯出…")).clicked() {
+                self.act(Action::OpenConvertImages(targets.clone()));
                 ui.close_menu();
             }
             let label = if n > 1 { t!("Premiere 用 XML（{n} 個）…", n) } else { t!("Premiere 用 XML…").to_string() };

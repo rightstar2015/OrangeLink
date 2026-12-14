@@ -164,7 +164,117 @@ fn run_frame(ffmpeg: &Path, before: &[&str], input: &Path, after: &[&str], out: 
     }
 }
 
+/// Output format for batch image conversion & resize export.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ImageExportFormat {
+    WebP,
+    Jpg,
+    Png,
+}
+
+impl ImageExportFormat {
+    pub const ALL: [ImageExportFormat; 3] = [ImageExportFormat::WebP, ImageExportFormat::Jpg, ImageExportFormat::Png];
+
+    pub fn ext(self) -> &'static str {
+        match self {
+            ImageExportFormat::WebP => "webp",
+            ImageExportFormat::Jpg => "jpg",
+            ImageExportFormat::Png => "png",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ImageExportFormat::WebP => "WebP",
+            ImageExportFormat::Jpg => "JPG",
+            ImageExportFormat::Png => "PNG",
+        }
+    }
+}
+
+/// Decodes `src`, optionally scales it so its longer side is at most `max_edge`, and writes `dst`.
+pub fn convert_image(src: &Path, dst: &Path, fmt: ImageExportFormat, quality: u8, max_edge: Option<u32>) -> anyhow::Result<()> {
+    let mut img = crate::imaging::decode_file(src)?;
+    if let Some(m) = max_edge.filter(|&m| m > 0) {
+        if img.width() > m || img.height() > m {
+            img = img.resize(m, m, image::imageops::FilterType::Lanczos3);
+        }
+    }
+    let mut out = std::fs::File::create(dst)?;
+    match fmt {
+        ImageExportFormat::Jpg => {
+            let rgb = img.to_rgb8();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality.clamp(1, 100));
+            enc.encode_image(&rgb)?;
+        }
+        ImageExportFormat::Png => {
+            img.write_to(&mut out, image::ImageFormat::Png)?;
+        }
+        ImageExportFormat::WebP => {
+            img.write_to(&mut out, image::ImageFormat::WebP)?;
+        }
+    }
+    Ok(())
+}
+
 impl App {
+    /// Asks for a folder, then converts/resizes the selected images there in the background.
+    pub(crate) fn start_convert_images(&mut self, ids: Vec<String>, fmt: ImageExportFormat, quality: u8, max_edge: u32) {
+        if self.files.copy.is_some() {
+            return self.toast(t!("正在匯出，請等目前的匯出完成"));
+        }
+        let Some(lib) = &self.lib else { return };
+        let eligible: Vec<&crate::model::Item> = ids
+            .iter()
+            .filter_map(|id| lib.items.get(id))
+            .filter(|it| it.kind == MediaKind::Image && crate::imaging::SUPPORTED_EXTS.contains(&it.ext.as_str()))
+            .collect();
+        if eligible.is_empty() {
+            return self.toast(t!("選取的項目中沒有可轉換的圖片"));
+        }
+        let Some(dest) = rfd::FileDialog::new().set_title(t!("匯出到資料夾")).pick_folder() else { return };
+        let mut taken = HashSet::new();
+        let ext = fmt.ext();
+        let files: Vec<(PathBuf, PathBuf)> = eligible
+            .into_iter()
+            .map(|it| {
+                let mut target = unique_path(&dest.join(format!("{}.{ext}", sanitize_file_name(&it.name))));
+                let mut n = 2;
+                while !taken.insert(target.clone()) {
+                    target = unique_path(&dest.join(format!("{} ({n}).{ext}", sanitize_file_name(&it.name))));
+                    n += 1;
+                }
+                (lib.file_path(it), target)
+            })
+            .collect();
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let total = files.len();
+        let (c, ctx) = (cancel.clone(), self.egui_ctx.clone());
+        let max_edge = (max_edge > 0).then_some(max_edge);
+        std::thread::spawn(move || {
+            for (src, dst) in files {
+                if c.load(Ordering::Relaxed) {
+                    break;
+                }
+                let ok = match convert_image(&src, &dst, fmt, quality, max_edge) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&dst);
+                        crate::log::error("export", format!("無法轉換 {}：{e}", src.display()));
+                        false
+                    }
+                };
+                if tx.send(ok).is_err() {
+                    break;
+                }
+                ctx.request_repaint();
+            }
+            ctx.request_repaint();
+        });
+        self.files.copy = Some(FileCopy { rx, cancel, total, ok: 0, failed: 0, dest });
+    }
+
     /// Asks for a folder, then copies the selected items' files there in the background.
     pub(super) fn export_selected(&mut self) {
         let ids = self.selected_ids();
@@ -454,6 +564,27 @@ mod tests {
         let (tx, rx) = channel();
         copy_files(files, tx, Arc::new(AtomicBool::new(true)), egui::Context::default());
         assert_eq!(rx.try_iter().count(), 0, "cancelled before the first file");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn convert_image_resizes_preserving_aspect_and_converts_format() {
+        let dir = std::env::temp_dir().join(format!("orangelink-conv-{}", crate::model::new_id()));
+        fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("wide.png");
+        let img = image::RgbaImage::from_pixel(400, 200, image::Rgba([255, 120, 40, 255]));
+        img.save(&src).unwrap();
+
+        let dst_jpg = dir.join("out.jpg");
+        convert_image(&src, &dst_jpg, ImageExportFormat::Jpg, 85, Some(100)).unwrap();
+        let out_jpg = image::open(&dst_jpg).unwrap();
+        assert_eq!((out_jpg.width(), out_jpg.height()), (100, 50));
+
+        let dst_webp = dir.join("out.webp");
+        convert_image(&src, &dst_webp, ImageExportFormat::WebP, 85, None).unwrap();
+        let out_webp = image::open(&dst_webp).unwrap();
+        assert_eq!((out_webp.width(), out_webp.height()), (400, 200));
+
         fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -2,6 +2,7 @@ mod actions;
 mod extensions;
 mod ai_log;
 mod file_jobs;
+pub use file_jobs::ImageExportFormat;
 mod filter;
 mod highlights;
 mod integrity;
@@ -335,6 +336,7 @@ pub enum Action {
     ToggleFolder(String),
     MoveFolder(String, Option<String>),
     BatchRename(Vec<String>),
+    OpenConvertImages(Vec<String>),
     ToggleSlideshow,
     ToggleSmart(String),
     MoveSmart(String, Option<String>),
@@ -449,6 +451,7 @@ pub enum Dialog {
     SmartFolderName { rename: Option<String>, name: String, parent: Option<String>, group: bool },
     TagGroupName { rename: Option<String>, name: String, tag: Option<String> },
     BatchRename { ids: Vec<String>, pattern: String, start: usize, find: String, replace: String },
+    ConvertImages { ids: Vec<String>, format: file_jobs::ImageExportFormat, quality: u8, max_edge: u32 },
     /// `tags` holds the tag text being typed per watch folder.
     /// `missing`: watch folders not found when the dialog opened, checked then
     /// rather than every frame (an offline network drive stalls each check).

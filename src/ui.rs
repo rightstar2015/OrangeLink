@@ -766,6 +766,39 @@ impl App {
                     });
                 });
             }
+            Dialog::ConvertImages { ids, format, quality, max_edge } => {
+                let n = self
+                    .lib
+                    .as_ref()
+                    .map(|l| ids.iter().filter(|id| l.items.get(*id).is_some_and(|it| it.kind == MediaKind::Image && crate::imaging::SUPPORTED_EXTS.contains(&it.ext.as_str()))).count())
+                    .unwrap_or(0);
+                window(t!("圖片轉檔／縮放匯出")).show(ctx, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.label(t!("轉換 {n} 張圖片", n));
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.label(t!("格式"));
+                        for f in crate::app::ImageExportFormat::ALL {
+                            ui.selectable_value(format, f, f.label());
+                        }
+                    });
+                    if *format == crate::app::ImageExportFormat::Jpg {
+                        ui.horizontal(|ui| {
+                            ui.label(t!("JPG 品質"));
+                            ui.add(egui::Slider::new(quality, 50..=100));
+                        });
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(t!("最大邊長（0 = 原尺寸）"));
+                        ui.add(egui::DragValue::new(max_edge).range(0..=16384).speed(10));
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        commit |= ui.add_enabled(n > 0, egui::Button::new(t!("選擇輸出資料夾並開始…"))).clicked();
+                        close |= ui.button(t!("取消")).clicked();
+                    });
+                });
+            }
             Dialog::WatchFolders { link, tags, missing } => {
                 let mut remove = None;
                 let mut add = None;
@@ -1146,6 +1179,7 @@ impl App {
                 Dialog::SmartFolderName { rename, name, parent, group } => self.apply_smart_folder_dialog(rename, name, parent, group),
                 Dialog::TagGroupName { rename, name, tag } => self.apply_tag_group_dialog(rename, name, tag),
                 Dialog::BatchRename { ids, pattern, start, find, replace } => self.apply_batch_rename(ids, pattern, start, find, replace),
+                Dialog::ConvertImages { ids, format, quality, max_edge } => self.start_convert_images(ids, format, quality, max_edge),
                 Dialog::FieldName { rename, name } => self.apply_field_dialog(rename, name),
                 Dialog::WatchFolders { .. } | Dialog::Backups(_) | Dialog::Unreadable | Dialog::Integrity(_) => {}
                 Dialog::UpdatePrompt { tag } => {

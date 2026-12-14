@@ -741,6 +741,16 @@ impl App {
                     });
                 }
             }
+            Action::OpenConvertImages(ids) => {
+                if !ids.is_empty() {
+                    self.dialog = Some(Dialog::ConvertImages {
+                        ids,
+                        format: file_jobs::ImageExportFormat::WebP,
+                        quality: 88,
+                        max_edge: 0,
+                    });
+                }
+            }
             Action::ToggleSlideshow => {
                 self.slideshow = if self.slideshow.is_some() { None } else { Some(self.now) };
             }

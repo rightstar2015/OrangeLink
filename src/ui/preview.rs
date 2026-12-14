@@ -510,9 +510,11 @@ impl App {
                 painter.text(rect.center(), Align2::CENTER_CENTER, t!("載入中…"), FontId::proportional(16.0), tokens().text_muted);
             }
         }
-        if has_player && is_landscape && tex.is_some() {
-            self.crop_overlay(ui, &id, draw, rect);
-        }
+        let crop_rect = if has_player && is_landscape && tex.is_some() {
+            self.crop_overlay(ui, &id, draw, rect)
+        } else {
+            None
+        };
         let cue = self
             .subs
             .as_ref()
@@ -520,10 +522,26 @@ impl App {
             .zip(self.player.as_ref().filter(|p| p.id == id))
             .and_then(|(s, p)| s.at(p.position()).map(|i| s.cues[i].text.clone()));
         if let Some(text) = cue {
-            let galley = painter.layout(text, FontId::proportional(20.0), Color32::WHITE, rect.width() * 0.8);
-            let bottom = draw.bottom().min(rect.bottom()) - 18.0;
-            let at = pos2(rect.center().x - galley.size().x / 2.0, bottom - galley.size().y);
-            painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(6.0), 4.0, PILL_BG);
+            let target = crop_rect.unwrap_or(draw);
+            let (font_px, bottom_y, max_w, outline_px) = subtitle_preview_layout(
+                target,
+                rect,
+                self.config.burn_size,
+                self.config.burn_margin,
+                self.config.burn_outline,
+            );
+            let font = FontId::proportional(font_px);
+            let galley = painter.layout(text.clone(), font.clone(), Color32::WHITE, max_w);
+            let at = pos2(target.center().x - galley.size().x / 2.0, bottom_y - galley.size().y);
+            if outline_px >= 0.5 {
+                let d = outline_px;
+                for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
+                    let g = painter.layout(text.clone(), font.clone(), Color32::BLACK, max_w);
+                    painter.galley(at + vec2(dx, dy), g, Color32::BLACK);
+                }
+            } else {
+                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(6.0), 4.0, PILL_BG);
+            }
             painter.galley(at, galley, Color32::WHITE);
         }
         if let Some((text, at)) = &self.seek_flash {
@@ -615,15 +633,15 @@ impl App {
 
     /// The 9:16 frame over a landscape video. It follows the clip being played when that
     /// clip has one; dragging it moves the frame and saves it on that clip (undoable).
-    pub(super) fn crop_overlay(&mut self, ui: &mut Ui, id: &str, draw: Rect, clip_to: Rect) {
-        let Some(shown) = self.crop_frame else { return };
+    pub(super) fn crop_overlay(&mut self, ui: &mut Ui, id: &str, draw: Rect, clip_to: Rect) -> Option<Rect> {
+        let shown = self.crop_frame?;
         let pos = self.player.as_ref().map_or(0.0, |p| p.position());
-        let Some(it) = self.lib.as_ref().and_then(|l| l.items.get(id)) else { return };
+        let it = self.lib.as_ref().and_then(|l| l.items.get(id))?;
         let active = it.clips.iter().find(|c| pos >= c.start && pos < c.end).map(|c| (c.id.clone(), c.crop_x));
         let centre = active.as_ref().and_then(|(_, x)| *x).unwrap_or(shown);
         let w = draw.height() * 9.0 / 16.0;
         if w >= draw.width() || draw.width() <= 1.0 {
-            return;
+            return None;
         }
         let half = w / 2.0 / draw.width();
         let centre = centre.clamp(half, 1.0 - half);
@@ -658,6 +676,7 @@ impl App {
                 self.record_undo(vec![before], false);
             }
         }
+        Some(frame)
     }
 
     /// Integrated timeline dock: dual-track chat/loudness activity strip, seek slider,
@@ -1784,6 +1803,18 @@ fn paint_checkerboard(painter: &egui::Painter, area: Rect) {
     }
 }
 
+/// Computes on-screen subtitle preview metrics `(font_px, bottom_y, max_w, outline_px)`
+/// matching the configured burned-in subtitle style inside `target` (the video or active 9:16 crop rect).
+fn subtitle_preview_layout(target: Rect, clip_to: Rect, burn_size_pct: f32, burn_margin_pct: f32, burn_outline_1080: f32) -> (f32, f32, f32, f32) {
+    let h = target.height().max(1.0);
+    let font_px = (h * burn_size_pct / 100.0).clamp(11.0, 64.0);
+    let margin_px = h * burn_margin_pct.clamp(0.0, 45.0) / 100.0;
+    let bottom_y = (target.bottom() - margin_px).min(clip_to.bottom() - 8.0).max(clip_to.top() + font_px + 8.0);
+    let max_w = (target.width() * 0.88).max(40.0);
+    let outline_px = (burn_outline_1080 * h / 1080.0).clamp(0.0, 4.0);
+    (font_px, bottom_y, max_w, outline_px)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1897,5 +1928,16 @@ mod tests {
         assert_eq!(transformed_uvs(4, false), transformed_uvs(0, false));
         // Horizontal flip mirrors left and right corners.
         assert_eq!(transformed_uvs(0, true), [pos2(1.0, 0.0), pos2(0.0, 0.0), pos2(0.0, 1.0), pos2(1.0, 1.0)]);
+    }
+
+    #[test]
+    fn subtitle_preview_layout_follows_burn_style_and_9_16_crop_rect() {
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        let crop = Rect::from_min_size(pos2(437.5, 0.0), vec2(405.0, 720.0));
+        let (font_px, bottom_y, max_w, outline_px) = subtitle_preview_layout(crop, canvas, 5.0, 15.0, 3.0);
+        assert!((font_px - 36.0).abs() < 0.1, "5% of 720px height = 36px, got {font_px}");
+        assert!((bottom_y - (720.0 - 108.0)).abs() < 0.1, "15% margin from bottom, got {bottom_y}");
+        assert!(max_w < crop.width(), "wraps inside 9:16 crop width");
+        assert!((outline_px - 2.0).abs() < 0.1, "3px at 1080p scales to 2px at 720p, got {outline_px}");
     }
 }

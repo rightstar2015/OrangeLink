@@ -1,33 +1,40 @@
-# OrangeLink
+# 🍊 OrangeLink
 
 **繁體中文** · [简体中文](docs/README.zh-CN.md) · [English](docs/README.en.md) · [日本語](docs/README.ja.md) · [한국어](docs/README.ko.md)
 
-*OrangeLink is a Windows desktop app for organizing images, video, audio and subtitles in one library, and for turning long recordings (such as live-stream archives) into short clips. It is a single executable written in Rust with [egui](https://github.com/emilk/egui), with no installer and no database. The interface is available in Traditional Chinese, Simplified Chinese, English, Japanese and Korean; the detailed documentation is in Traditional Chinese.*
+> **專為創作者、剪輯師與實況精華製作打造的本機素材管理 × 剪輯工作流工具**
+>
+> 單一 Windows 執行檔（Rust + [egui](https://github.com/emilk/egui)），免安裝、無資料庫、無雲端綁定，結合 **NLE 剪輯軟體兼容層**、**字體與系統已安裝字體檢視**、**安全監看資料夾**、**直播精華工作台**、**多重視覺主題** 與 **MCP AI 協作**。
+
+*OrangeLink is a fast, local-first Windows desktop asset manager and video-editing companion built with Rust and [egui](https://github.com/emilk/egui). Organize images, videos, audio, fonts (including system installed fonts), subtitles, and PDFs in a plain-file library, mark highlights, and send clips straight to Premiere Pro, DaVinci Resolve, After Effects, or other NLEs through an extensible NLE bridge.*
 
 ![OrangeLink 主視窗：左側是類型與智慧資料夾，中間是縮圖格狀檢視（縮圖右下角顯示評分），右側是選取素材的評分與標籤](docs/images/hero.png)
 
-## 這是什麼
+---
 
-OrangeLink 是 Windows 上的素材管理與影片剪輯工作流工具。你可以把圖片、影片、音訊、字幕和其他檔案集中在一個資源庫裡，用標籤、評分和資料夾整理，再用搜尋語法快速找出要用的素材。
+## ✨ 為什麼選擇 OrangeLink？
 
-它特別適合會處理長影片的人，例如直播錄影或訪談：可以在同一個地方搜尋與校對字幕、在可縮放的時間軸上標記片段、審核精華候選、輸出直式短片，並匯出成 Premiere Pro 的 XML。
+| 特色 | 說明 |
+| --- | --- |
+| **極速本機、單檔免安裝** | 單一 `OrangeLink.exe`，零資料庫、純檔案結構，所有資料都在你掌控的資料夾裡，隨時備份或遷移。 |
+| **NLE 剪輯軟體兼容層** | 內建統一的 `NleAdapter` 橋接架構：支援 **Premiere Pro**（內建 CEP 面板 + ExtendScript + XML）、**DaVinci Resolve**、**After Effects**、**CapCut / 剪映** 與 FCP7 XML，也支援直接從視窗拖曳入軌。 |
+| **字體 & 已安裝字體雙檢視** | 獨立「**字體**」與「**已安裝字體**」分類：支援免安裝預覽字體檔，並直接掃描 Windows 已安裝字體、自訂預覽文字／字級、一鍵複製字體名稱或連結匯入。 |
+| **主畫面即時音量防爆耳** | 工具列內建靜音開關與預覽音量滑桿，滑鼠懸停預覽大量音效素材時隨時控管音量，再也不怕深夜突發爆音。 |
+| **安全監看資料夾** | 指定錄影或下載資料夾自動匯入並套用標籤，內建安全防護：自動攔截可執行檔／腳本、系統資料夾、磁碟根目錄與資源庫自身遞迴迴圈。 |
+| **直播精華與字幕工作台** | 可縮放時間軸、聊天室熱度曲線、Whisper 本機語音轉字幕、9:16 直式裁切框與字幕燒錄即時預覽、多片段合併輸出。 |
+| **5 套視覺主題 × 極簡看圖** | 經典橘色、柔和無印風、靜謐抹茶、專業暗房、晨霧藍（皆支援深／淺色＋自訂強調色），一鍵切換極簡無干擾看圖模式。 |
+| **多語系 & AI 協作** | 繁體中文、简体中文、English、日本語、한국어 五語切換；內建本機 MCP Server 與瀏覽器擷取擴充。 |
 
-- 單一執行檔，解壓縮就能用，不需要安裝程式。
-- 資源庫是純檔案結構，沒有資料庫，隨時可以備份或用其他工具讀取。
-- 語音轉文字、播放和縮圖都在本機處理；程式不會自動上傳你的素材或記錄。
-- 介面有繁體中文、简体中文、English、日本語、한국어，可隨時切換（設定 →「一般」→「語言」）。
+---
 
-## 主要功能
+## 🚀 核心功能一覽
 
-### 整理素材：資源庫、標籤、智慧資料夾
+### 1. 素材庫管理、極簡看圖與進階篩選
 
-- 圖片、影片、音訊、字幕與其他檔案集中管理，可建立多個資源庫。
-- 匯入時可以「複製到資源庫」，也可以「保留在原位置」只建立索引與縮圖，適合大型素材庫。
-- 一次拖進很多檔案時，會先顯示檔案數、總大小和重複數，讓你決定放進哪個資料夾、加哪些標籤，確認後才匯入。
-- 資料夾、標籤、★1–5 評分、註解、自訂欄位；可以設定「監看資料夾」，新檔案自動匯入並加標籤。
-- 按 `Ctrl + K` 快速跳到資料夾、標籤、智慧資料夾或設定頁，也能把選取的項目直接放進資料夾；可以複製一個項目的標籤、資料夾與欄位，貼到其他項目上。
-- 可以並排比較 2 到 4 張圖片；檢視圖片時旁邊有資訊面板。
-- 智慧資料夾把搜尋與篩選條件存成動態的資料夾。
+- **多媒體一站整合**：圖片、影片、音訊、字體、PDF 與一般檔案集中管理，支援建立多個獨立資源庫。
+- **彈性匯入模式**：可選「複製到資源庫」或「保留在原位置（🔗 連結）」；一次拖入大量檔案時先顯示總數、大小與重複檢查，確認後再匯入。
+- **細緻篩選與搜尋**：支援名稱、標籤、註解、網址、自訂欄位與字幕台詞全文搜尋（如 `ext:png rating:4`、`貓 OR 狗`、`-草稿`、`dur>10m`、`w>=1920`），篩選面板另支援 **方向（橫式／直式／方形）**、**自訂欄位**、**評分** 與 **主色調**。
+- **高效率操作**：`Ctrl + K` 指令面板快速跳轉或批次歸檔、圖片並排比較（2–4 張）、圖片檢視旋轉／水平翻轉／透明棋盤格背景、進階批次重新命名（`{date}`、`{w}x{h}`、`{ext}` 與尋找取代）、批次圖片轉檔縮放（WebP / JPG / PNG）與清冊匯出（CSV / JSON）。
 
 ![匯入前確認：顯示 30 個檔案共 32.1 MB，可選擇存放方式、資料夾與標籤](docs/images/import-dialog.png)
 
@@ -35,19 +42,31 @@ OrangeLink 是 Windows 上的素材管理與影片剪輯工作流工具。你可
 
 ![按 Ctrl + K 輸入「燈」，找到標籤「燈籠」；Enter 就切到該標籤，也能把選取的素材直接加上這個標籤](docs/images/command-palette.png)
 
-### 搜尋
-
-名稱、標籤、註解、網址和字幕台詞都能搜尋，並支援組合條件，例如 `ext:png rating:4`、`貓 OR 狗`、`-草稿`、`dur>10m`、`w>=1920`。完整語法在程式裡按 `?` 就能看到，也列在 [docs/FEATURES.md](docs/FEATURES.md)。
-
 ![搜尋 ext:png rating:4 後，只剩下四星以上的 PNG 圖片](docs/images/search.gif)
 
-### 預覽影片、字幕與片段
+### 2. 剪輯軟體橋接（NLE 兼容層）
 
-- 影片與音訊直接在程式內播放，預設用 Windows 的 Media Foundation（GPU 硬體解碼），開不了的格式自動改用 FFmpeg。
-- 自動找同名的 `.srt`／`.vtt` 字幕，預覽時列出每句台詞，點一句就跳到那個時間；也可以用 Whisper 在本機把影片或音訊轉成字幕。
-- 字幕可以直接校對：改字、改時間、合併、分割，都能復原；搜尋字幕時會標出所有符合的行，逐一跳過去。連續幾行字幕可以一鍵做成片段。
-- 剪輯工作台的時間軸可以縮放、捲動，有時間刻度與總覽條，長影片也好操作。
-- 按 I／O 標記入點與出點，加入片段並輸出成檔案（含 Shorts 用的直式 1080×1920 預設組）。片段可以一鍵輸出，進度與剩餘時間顯示在背景工作，輸出過的片段會打勾；也能複製成 YouTube 章節。
+- **統一兼容層設計**：透過模組化 `NleAdapter` 介面，將選取素材或已標記的精華片段直接送往目標剪輯軟體，方便未來持續擴充更多剪輯工具。
+- **Premiere Pro 深度支援**：在「設定 → 整合」中可一鍵產生 **Premiere Pro CEP 擴充面板（`com.orangelink.nlebridge`）**，支援將素材與子片段（含入點／出點）直接插入播放頭或附加到時間軸結尾；同時保留 FCP7 XML 匯出與 OS 檔案拖曳入軌。
+- **跨軟體互通**：內建 **DaVinci Resolve**（FCP7 XML 序列含子片段）、**After Effects**（ExtendScript `.jsx` 匯入與圖層入出點）、**CapCut / 剪映** 與 **通用 XML** 轉接器。
+
+### 3. 字體檢視 & 系統已安裝字體
+
+- **字體（資源庫）**：獨立篩選資源庫內所有 `.ttf`、`.otf`、`.ttc`、`.woff`、`.woff2`、`.fon` 字體檔，免安裝即自動繪製字體預覽縮圖與樣本頁。
+- **已安裝字體（系統）**：直接掃描 Windows 系統與使用者已安裝字體，提供搜尋、**自訂預覽文字**、**即時字級調整**、一鍵複製字體名稱、開啟字體檔案位置與連結匯入資源庫。
+
+### 4. 安全監看資料夾（Watch Folders）
+
+- 透過作業系統檔案事件（搭配定時掃描備援），當錄影檔、下載檔或輸出素材寫入完成後自動匯入並套用指定資料夾與標籤。
+- **內建安全檢查**：
+  - 禁止監看整個磁碟根目錄、Windows 系統資料夾（`Windows`、`Program Files`、`ProgramData`）、整個使用者家目錄、AppData 根目錄與 OrangeLink 資源庫本身（防止遞迴無限匯入）。
+  - 自動攔截 `.exe`、`.bat`、`.ps1`、`.msi`、`.lnk`、`.vbs`、`.iso` 等高風險可執行檔與腳本，並防止符號連結／路徑遍歷逃逸。
+
+### 5. 影片預覽、主畫面音效控管與直播精華工作台
+
+- **主畫面快速音量／靜音控制**：工具列直接提供靜音按鈕與預覽音量滑桿，與懸停預覽及播放器即時同步，檢視大量音效庫時不再擔心突然爆音。
+- **硬體解碼與字幕校對**：優先使用 Windows Media Foundation GPU 硬體解碼，自動載入同名 `.srt`／`.vtt` 或以 Whisper 在本機轉錄，支援搜尋台詞、尋找取代、時間軸整體位移與復原。
+- **精華候選與直式短片**：讀取 `.live_chat.json` 聊天室熱度與音量曲線自動標出高峰候選；按 `I`／`O` 標記入出點、`V` 切換 9:16 裁切框並即時預覽字幕燒錄效果，支援單片輸出與**多片段合併跳剪輸出**。
 
 ![剪輯工作台：右側是片段列表，虛線框是自動找出的精華候選（可保留或刪除）；時間軸上方是聊天室熱度，下方標出片段的位置](docs/images/preview-clips.png)
 
@@ -55,49 +74,42 @@ OrangeLink 是 Windows 上的素材管理與影片剪輯工作流工具。你可
 
 ![字幕分頁的校對工具：可以尋找並取代、整體位移時間，也能逐句修改](docs/images/subtitle-proofread.png)
 
-### 直播精華候選與 Premiere XML
+### 6. 相似重複清理與資料安全
 
-預覽直播錄影時，進度條上方可以顯示聊天室熱度（讀取和影片同名的 `.live_chat.json`）與音量，並自動在高峰前後建立精華候選，標出被選上的原因。候選片段用 ↑ ↓ 切換，按 Y 保留、N 刪除。選好的片段可以匯出成 Premiere Pro 用的 XML（實驗性，不保證每個版本都能完整讀取）。
-
-### 相似與重複
-
-可以找出內容完全相同的檔案，或縮圖相似的素材；結果分組顯示，可以保留一個、合併標籤與註解，或把其他的移到垃圾桶，操作都可以復原。
+- **完全相同與視覺相似偵測**：逐位元組確認重複檔案，或以感知雜湊找出相似縮圖；支援分組保留、合併標籤註解與可復原刪除。
+- **自動存檔與每日備份**：每 2 秒自動存檔、每日自動備份並支援一鍵還原；永久刪除「保留在原位置」項目時，預設不會刪除硬碟原始檔。
 
 ![可能重複的素材：兩張內容相近的圖片被分在同一組](docs/images/duplicates.png)
 
-### 資料安全
-
-修改每 2 秒自動存檔，並每天自動備份，可以從資源庫選單還原；資料夾結構檔損壞時會自動從備份取回。永久刪除預設只移除資源庫資料、保留你的原始檔。
-
 ![資源庫選單：開啟其他資源庫、監看資料夾、檢查與重新連結遺失的檔案、找出重複、檢查資源庫、從備份還原等](docs/images/library-menu.png)
 
-更多功能（PDF 預覽、全域快捷鍵、批次重新命名、使用紀錄、深色與淺色主題等）見 [docs/FEATURES.md](docs/FEATURES.md)。
+更多細節功能見 [docs/FEATURES.md](docs/FEATURES.md)。
 
-## 下載與安裝
+---
+
+## 📦 下載與安裝
 
 **系統需求：Windows 10 或 11（64 位元）。**
 
-1. 到 [GitHub Releases](https://github.com/rightstar2015/OrangeLink/releases) 下載 `OrangeLink-v版本-windows-x64.zip`。
-2. 解壓縮到任何資料夾，執行 `OrangeLink.exe`。
-3. 可以用同一個 Release 附的 `SHA256SUMS.txt` 確認下載沒有損壞：`sha256sum -c SHA256SUMS.txt`。
+1. 到 [GitHub Releases](https://github.com/rightstar2015/OrangeLink/releases) 下載最新版的 `OrangeLink-v版本-windows-x64.zip`。
+2. 解壓縮到任意資料夾，直接執行 `OrangeLink.exe`。
+3. 可使用同一個 Release 隨附的 `SHA256SUMS.txt` 驗證下載完整性：`sha256sum -c SHA256SUMS.txt`。
 
-下面這些外部工具**不包含**在 zip 裡，需要時另外安裝（都可以在程式裡一鍵安裝）：
+下列外部工具**不包含**在 zip 中，可視需求於程式內一鍵安裝：
 
 | 工具 | 用途 |
 | --- | --- |
-| [FFmpeg](https://ffmpeg.org/) | 影片縮圖、播放備援、片段輸出、語音轉字幕（語音轉字幕需要內建 whisper 的 FFmpeg 8 以上） |
+| [FFmpeg](https://ffmpeg.org/) | 影片縮圖、播放備援、片段裁切與合併輸出、語音轉字幕（需含 whisper 的 FFmpeg 8+） |
 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) | 從網址下載影片、音訊與直播聊天室 |
 
-沒有安裝它們也能使用其他功能。新版本發布後，OrangeLink 會提示有新版，請到 GitHub Releases 手動下載更新（細節見 [docs/FEATURES.md](docs/FEATURES.md#更新與回報問題)）。0.1.6 到 0.1.9 版不會提示之後的新版，請手動下載一次。
+## 🧭 快速上手
 
-## 快速上手
-
-1. 開啟 OrangeLink，按「＋ 新建資源庫…」選一個資料夾。
-2. 把圖片、影片或整個資料夾拖進視窗；超過 20 個檔案時會先出現匯入前確認。
-3. 點素材選取，按 `0`～`5` 評分；在右側面板輸入標籤後按 Enter。
-4. 按 `Ctrl + F` 搜尋，或點左側的類型、資料夾、標籤、智慧資料夾瀏覽。
-5. 雙擊影片預覽，按 I／O 標記片段，在右側的「字幕」分頁跳到想要的台詞。
-6. 按 `?` 或 F1 查看所有快速鍵。
+1. 開啟 OrangeLink，按「＋ 新建資源庫…」選擇一個資料夾。
+2. 將圖片、影片、音效、字體或整個資料夾拖進視窗。
+3. 在左側「類型」瀏覽 **字體** 或 **已安裝字體**，或在資源庫選單設定 **監看資料夾**。
+4. 使用右上角工具列快速調整 **預覽音量／靜音**、切換 **極簡看圖模式**，或在「設定 → 一般」切換 5 套視覺主題。
+5. 右鍵素材或雙擊影片標記片段後，直接「🎬 傳送到 Premiere Pro」（或其他 NLE）。
+6. 按 `?` 或 `F1` 隨時查看完整快速鍵表。
 
 ## 快速鍵
 

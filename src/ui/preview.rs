@@ -115,7 +115,7 @@ impl App {
     pub fn viewer_ui(&mut self, ui: &mut Ui) {
         let Some(v) = &self.viewer else { return };
         let id = v.id.clone();
-        let (mut zoom, mut pan) = (v.zoom, v.pan);
+        let (mut zoom, mut pan, mut rotate_cw, mut flip_h, mut checkerboard) = (v.zoom, v.pan, v.rotate_cw, v.flip_h, v.checkerboard);
         let has_player = self.player.as_ref().is_some_and(|p| p.id == id);
         if has_player {
             egui::SidePanel::right("viewer-side")
@@ -186,11 +186,16 @@ impl App {
             Some((page, _, _, shown)) => shown.or_else(|| if *page == 0 { self.thumb_tex(&id) } else { None }),
             None => player_tex.or(full).or_else(|| self.thumb_tex(&id)),
         };
-        let img_size = match (width, tex) {
+        let raw_img_size = match (width, tex) {
             (_, Some((_, size))) if pdf.is_some() => size,
             (w, _) if w > 0 => vec2(w as f32, height.max(1) as f32),
             (_, Some((_, size))) => size,
             _ => vec2(1.0, 1.0),
+        };
+        let img_size = if !has_player && pdf.is_none() && rotate_cw % 2 == 1 {
+            vec2(raw_img_size.y, raw_img_size.x)
+        } else {
+            raw_img_size
         };
         let no_preview = tex.is_none() && self.thumbs.failed.contains(&id);
         let zoomable = viewer_zoomable(kind, as_text, pdf.is_some());
@@ -315,6 +320,18 @@ impl App {
                             }
                             if zoomable {
                                 ui.separator();
+                                if pdf.is_none() {
+                                    if ui.button("⟳").on_hover_text(t!("順時針旋轉 90°（僅預覽，不改原檔）")).clicked() {
+                                        rotate_cw = (rotate_cw + 1) % 4;
+                                    }
+                                    if ui.selectable_label(flip_h, "⇆").on_hover_text(t!("水平翻轉（僅預覽，不改原檔）")).clicked() {
+                                        flip_h = !flip_h;
+                                    }
+                                    if kind == MediaKind::Image && ui.selectable_label(checkerboard, "▦").on_hover_text(t!("顯示透明底棋盤格")).clicked() {
+                                        checkerboard = !checkerboard;
+                                    }
+                                    ui.separator();
+                                }
                                 if ui.button(t!("適合視窗")).clicked() {
                                     zoom = 1.0;
                                     pan = egui::Vec2::ZERO;
@@ -470,7 +487,14 @@ impl App {
                 self.audio_face(ui, &resp, rect, &id, (t, size));
             }
             Some((t, _)) => {
-                painter.image(t, draw, UV, Color32::WHITE);
+                if !has_player && pdf.is_none() && kind == MediaKind::Image && checkerboard {
+                    paint_checkerboard(&painter, draw.intersect(rect));
+                }
+                if !has_player && pdf.is_none() && (rotate_cw != 0 || flip_h) {
+                    paint_transformed_image(&painter, t, draw, rotate_cw, flip_h);
+                } else {
+                    painter.image(t, draw, UV, Color32::WHITE);
+                }
             }
             None if no_preview => {
                 painter.text(rect.center(), Align2::CENTER_CENTER, kind.icon(), FontId::proportional(96.0), tokens().text_muted);
@@ -526,6 +550,9 @@ impl App {
         if let Some(v) = &mut self.viewer {
             v.zoom = zoom;
             v.pan = pan;
+            v.rotate_cw = rotate_cw;
+            v.flip_h = flip_h;
+            v.checkerboard = checkerboard;
         }
         if has_player {
             self.player_controls(ui);
@@ -1705,6 +1732,58 @@ fn clip_block(ui: &Ui, block: Rect, grips: [(bool, Rect); 2], id: egui::Id) -> (
     (body, [(grips[0].0, start), (grips[1].0, end)])
 }
 
+/// UV coordinates for the four corners (TL, TR, BR, BL) after `rotate_cw` quarter-turns and optional horizontal flip.
+fn transformed_uvs(rotate_cw: u8, flip_h: bool) -> [egui::Pos2; 4] {
+    let mut uv = match rotate_cw % 4 {
+        0 => [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)],
+        1 => [pos2(0.0, 1.0), pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0)],
+        2 => [pos2(1.0, 1.0), pos2(0.0, 1.0), pos2(0.0, 0.0), pos2(1.0, 0.0)],
+        _ => [pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0), pos2(0.0, 0.0)],
+    };
+    if flip_h {
+        uv.swap(0, 1);
+        uv.swap(2, 3);
+    }
+    uv
+}
+
+fn paint_transformed_image(painter: &egui::Painter, tex: egui::TextureId, draw: Rect, rotate_cw: u8, flip_h: bool) {
+    let uvs = transformed_uvs(rotate_cw, flip_h);
+    let corners = [draw.left_top(), draw.right_top(), draw.right_bottom(), draw.left_bottom()];
+    let mut mesh = egui::Mesh::with_texture(tex);
+    for (pos, uv) in corners.into_iter().zip(uvs) {
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv, color: Color32::WHITE });
+    }
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+fn paint_checkerboard(painter: &egui::Painter, area: Rect) {
+    if area.width() <= 0.0 || area.height() <= 0.0 {
+        return;
+    }
+    let tile = 12.0_f32;
+    let light = Color32::from_gray(204);
+    let dark = Color32::from_gray(152);
+    let clipped = painter.with_clip_rect(area);
+    clipped.rect_filled(area, 0.0, light);
+    let cols = (area.width() / tile).ceil() as usize;
+    let rows = (area.height() / tile).ceil() as usize;
+    // Cap tile count so extreme zoom-out doesn't emit tens of thousands of rects.
+    let step = ((cols * rows) as f32 / 4000.0).sqrt().ceil().max(1.0);
+    let cell = tile * step;
+    let cols = (area.width() / cell).ceil() as usize;
+    let rows = (area.height() / cell).ceil() as usize;
+    for r in 0..rows {
+        for c in 0..cols {
+            if (r + c) % 2 == 1 {
+                let min = pos2(area.left() + c as f32 * cell, area.top() + r as f32 * cell);
+                clipped.rect_filled(Rect::from_min_size(min, vec2(cell, cell)), 0.0, dark);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1807,5 +1886,16 @@ mod tests {
         assert_eq!(map.x(9999.0), 110.0, "times off the stretch go to its ends");
         assert_eq!(map.t(60.0), 100.0);
         assert!(map.shows(150.0) && !map.shows(151.0));
+    }
+
+    #[test]
+    fn image_preview_uv_transforms_rotate_clockwise_and_flip_horizontally() {
+        assert_eq!(transformed_uvs(0, false), [pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0), pos2(0.0, 1.0)]);
+        // 90 deg CW: original bottom-left moves to top-left.
+        assert_eq!(transformed_uvs(1, false), [pos2(0.0, 1.0), pos2(0.0, 0.0), pos2(1.0, 0.0), pos2(1.0, 1.0)]);
+        // 4 quarter-turns returns to identity.
+        assert_eq!(transformed_uvs(4, false), transformed_uvs(0, false));
+        // Horizontal flip mirrors left and right corners.
+        assert_eq!(transformed_uvs(0, true), [pos2(1.0, 0.0), pos2(0.0, 0.0), pos2(0.0, 1.0), pos2(1.0, 1.0)]);
     }
 }

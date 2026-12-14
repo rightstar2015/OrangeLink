@@ -753,6 +753,18 @@ pub struct Viewer {
     /// Multiplier on top of "fit to window".
     pub zoom: f32,
     pub pan: egui::Vec2,
+    /// Quarter-turns clockwise (0..4), view-only (does not touch the file).
+    pub rotate_cw: u8,
+    /// Horizontal flip, view-only.
+    pub flip_h: bool,
+    /// Draw a checkerboard behind transparent images.
+    pub checkerboard: bool,
+}
+
+impl Viewer {
+    pub fn new(id: String) -> Self {
+        Self { id, zoom: 1.0, pan: egui::Vec2::ZERO, rotate_cw: 0, flip_h: false, checkerboard: false }
+    }
 }
 
 struct Thumb {
@@ -2945,7 +2957,7 @@ impl App {
         self.pdf = None;
         // The last video's 9:16 frame would otherwise be given to the next one's clips.
         self.clear_studio();
-        self.viewer = Some(Viewer { id: id.clone(), zoom: 1.0, pan: egui::Vec2::ZERO });
+        self.viewer = Some(Viewer::new(id.clone()));
         // Holding an arrow key steps through many items: load only where it stops.
         self.viewer_loading = Some((id, self.now + VIEWER_SETTLE));
         self.egui_ctx.request_repaint_after(std::time::Duration::from_secs_f64(VIEWER_SETTLE));
@@ -4816,7 +4828,7 @@ mod tests {
     #[test]
     fn focusing_the_search_box_leaves_the_preview() {
         let mut app = App::with_config(&egui::Context::default(), Config::default());
-        app.viewer = Some(Viewer { id: "v1".into(), zoom: 1.0, pan: egui::Vec2::ZERO });
+        app.viewer = Some(Viewer::new("v1".into()));
         app.focus_search_box(true);
         assert!(app.viewer.is_none(), "the top bar with the search box is hidden while previewing");
         assert!(app.focus_search);
@@ -4838,7 +4850,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = App::with_config(&ctx, Config::default());
         app.lib = Some(lib);
-        app.viewer = Some(Viewer { id: "v1".into(), zoom: 1.0, pan: egui::Vec2::ZERO });
+        app.viewer = Some(Viewer::new("v1".into()));
         press(&mut app, &ctx, egui::Key::K);
         assert!(app.palette.is_some(), "Ctrl+K opens the palette over the preview");
         assert!(app.viewer.is_some(), "and the preview stays");
@@ -4853,7 +4865,7 @@ mod tests {
     #[test]
     fn close_viewer_clears_studio_state() {
         let mut app = App::with_config(&egui::Context::default(), Config::default());
-        app.viewer = Some(Viewer { id: "v1".into(), zoom: 2.0, pan: egui::Vec2::new(10.0, 20.0) });
+        app.viewer = Some(Viewer { zoom: 2.0, pan: egui::Vec2::new(10.0, 20.0), ..Viewer::new("v1".into()) });
         app.mark = (Some(1.0), Some(5.0));
         app.crop_frame = Some(0.5);
         app.viewer_tags_open = true;
@@ -4978,7 +4990,7 @@ mod tests {
     #[test]
     fn paging_the_preview_drops_the_last_videos_9_16_frame() {
         let mut app = App::with_config(&egui::Context::default(), Config::default());
-        app.viewer = Some(Viewer { id: "v1".into(), zoom: 1.0, pan: egui::Vec2::ZERO });
+        app.viewer = Some(Viewer::new("v1".into()));
         app.crop_frame = Some(0.25);
         app.mark = (Some(1.0), Some(5.0));
         app.clip_ui.sel.insert("c1".into());

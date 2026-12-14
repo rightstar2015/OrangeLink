@@ -172,7 +172,7 @@ mod tests {
         let mut app = App::with_config(&egui::Context::default(), Config::default());
         let filter = app.nav_filter();
         app.history.back.push(NavEntry { filter, scroll: 0.0, selected: Vec::new() });
-        app.viewer = Some(Viewer { id: "a".into(), zoom: 1.0, pan: egui::Vec2::ZERO });
+        app.viewer = Some(Viewer::new("a".into()));
         // What close_viewer clears along with the player: the I/O marks of the video.
         app.mark = (Some(3.0), Some(5.0));
         app.go_back();

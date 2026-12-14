@@ -1534,5 +1534,8 @@
  "切換深色／淺色模式": "Switch dark / light mode",
  "主題：{name}": "Theme: {name}",
  "檢視：{mode}": "View: {mode}",
- "介面密度：{density}": "UI Density: {density}"
+ "介面密度：{density}": "UI Density: {density}",
+ "順時針旋轉 90°（僅預覽，不改原檔）": "Rotate 90° CW (preview only)",
+ "水平翻轉（僅預覽，不改原檔）": "Flip horizontally (preview only)",
+ "顯示透明底棋盤格": "Show transparency checkerboard"
 }

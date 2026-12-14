@@ -49,7 +49,7 @@
 | `protocol` | 目前是 `1`。比 OrangeLink 支援的新時，會顯示「需要較新版的 OrangeLink」。 |
 | `id` | `a-z`、`0-9`、`-`，最多 40 字元。同一個 id 只能加入一次。 |
 | `name`、`label` | 顯示用，最多 60 字元；控制字元和方向控制字元會被去掉。 |
-| `actions` | 1 到 16 個動作。`returns` 目前只有 `clips`。 |
+| `actions` | 1 到 16 個動作。`returns` 支援 `clips`（回傳精華候選）與 `render`（回傳輸出檔案路徑，自動匯入並關聯原影片）。 |
 | `applies_to` | `kinds` 是 `video`、`audio`；`min_duration_sec` 以下的項目不顯示這個動作。 |
 | `run` | 參數陣列，不經過 shell。第一個是 `python`、`python3`、`py`、`node`（從 PATH 找），或擴充資料夾裡的 `.exe`（相對路徑，不能有 `..`）。`{request}` 和 `{result}` 各出現一次，而且要是整個參數；其他參數不能有 `{` `}`。 |
 | `options` | 最多 16 個勾選項（`type` 只有 `bool`），在設定頁調整，執行時放進 request 的 `options`。 |
@@ -100,12 +100,18 @@
   "message": "找到 3 段",
   "clips": [
     { "start": 3723.5, "end": 3741.0, "name": "開場暴走", "note": "聊天 ×3.2", "score": 8.4, "crop_x": 0.42 }
+  ],
+  "files": [
+    "D:/直播/20260101/clip_01.mp4",
+    "D:/直播/20260101/clip_01.srt"
   ]
 }
 ```
 
 | 欄位 | 說明 |
 | --- | --- |
+| `clips` | 選用（預設空陣列），最多 200 個片段。 |
+| `files` | 選用（預設空陣列），最多 50 個已存在的輸出檔案路徑；OrangeLink 會自動匯入並關聯回原素材。 |
 | `start`、`end` | 秒數，`0 ≤ start < end`，不超過影片長度（超過 0.5 秒以內視為進位誤差）。 |
 | `name` | 選用，最多 80 字元。保留候選時用它當片段名稱。 |
 | `note` | 選用，最多 2000 字元。顯示在片段的 ⓘ，也會成為 Premiere 標記的註解。 |

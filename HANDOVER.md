@@ -1,6 +1,6 @@
 # 交接文件（給接手開發的 AI 環境或人）
 
-寫於 2026-11-25，對應版本 **v0.2.3**。這份文件只講「接手要知道的事」，細節都連到 repo 內既有文件，不重複內容。
+寫於 2026-12-14，對應版本 **v0.3.0**（及 `feat/v0.4-improvements` 分支）。這份文件只講「接手要知道的事」，細節都連到 repo 內既有文件，不重複內容。
 
 ## 1. 專案是什麼
 
@@ -53,35 +53,31 @@ OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 **Windows 素
 
 ## 5. 目前狀態
 
-- 最新版本 **v0.2.3**（main 最新 commit `03bbc35 Release 0.2.3`）。
-- **v0.2.2 QA 的 A–D 批已全部完成並併入 0.2.3**：
-  - A 復原／還原的結構一致性（BUG-01、02、13、14）
-  - B 預覽 seek 狀態（BUG-05、09、10、20 的 FFmpeg 部分）
-  - C 字幕復原與預覽快捷鍵（BUG-04、06、07；08 只修點外面關閉）
-  - D 小修一包（BUG-12、22、17、18、15 的 `capture`）
-- 完整 QA 覆核與每個 bug 的判斷：`/mnt/project-files/orangelink/qa-0.2.2-verified.md`（本機專案資料夾；內容不在 repo 內）。
+- 最新發布版本 **v0.3.0**（`main`）：已完成 4 項 QA UI 小改、5 款深淺主題系統（含即時預覽卡片）、介面密度、8 項 UI/UX 全面改版。
+- **`feat/v0.4-improvements` 分支已完成**：
+  - 修復 CI `audit`（`Cargo.lock` 更新 `serde_json` / `serde` / `pin-project-lite`）
+  - 擴充 `Ctrl+K` 指令列（主題、深淺、密度、檢視、極簡看圖、yt-dlp、快速鍵）
+  - 圖片預覽旋轉 90°／水平翻轉／透明底棋盤格
+  - 格狀／比例極簡看圖模式切換
+  - 篩選彈窗新增「畫面方向」與「自訂欄位」篩選
+  - 自訂主題強調色（含恢復預設）
+  - 燒入字幕於 9:16 裁切框內即時所見即所得預覽
+  - 多片段合併輸出（Jump-cut 精華片）
+  - 外部擴充套件 `render` 動作支援（自動匯入並關聯原片）與 MCP `list_extensions`、`run_extension`、`batch_update_items`
+  - 進階批次重新命名（`{date}`、`{w}x{h}`、`{ext}` 與尋找取代）
+  - 批次圖片轉檔／縮放匯出（WebP / JPG / PNG）與素材清冊匯出（CSV UTF-8 BOM / JSON）
 
 ## 6. 尚未完成的事項
 
-**E 批：需要使用者在 Windows 實機測試才能做**
-- BUG-03：`mf_player.rs` 收到指令就 `continue`，指令間隔小於 8 ms（144 Hz 螢幕拖曳時間軸）時 seek 與取影格會被餓死。修法是一次 `try_recv` 清空佇列再往下走。**先請使用者確認真的有感再改。**
+**E 批：需要使用者在 Windows 實機測試有感再做（目前擱置）**
+- BUG-03：`mf_player.rs` 收到指令就 `continue`（高更新率螢幕拖曳時間軸）。
 - BUG-20 的 MF 半邊：`Play` 在 `seek_to` 套用之前就執行。
-- BUG-11：`scrub::grab`／`show_still` 的子程序沒納管，預覽關閉時要停止。實際鎖檔窗口很小，優先度低。
-- BUG-08 的 IME：Modal 在微軟注音組字時 Enter 是否誤觸，只能實測。
+- BUG-11：`scrub::grab`／`show_still` 的子程序納管。
+- BUG-08 的 IME：Modal 在微軟注音組字時 Enter 實測。
 
-**UI 小改（QA 判定值得做，尚未做）**
-- 搜尋框寬度寫死的 `620.0`（`src/ui/toolbar.rs:241`）改用量測寬度
-- 篩選視窗內與條件列兩個「全部清除」行為不一致
-- 多選時的 `multi_action_bar` 在窄視窗超出（`grid.rs`），改 wrap 或「更多」選單
-- 預設 20 個智慧資料夾全展開，可改預設摺疊（只影響新庫）
-
-**不用做**：BUG-19、21，以及 16 的路徑部分。
-
-**功能規劃（使用者還沒選要做哪些）**
-- 整合規劃：`/mnt/project-files/orangelink/feature-uiux-plan.md`，階段 0 快速修正 → 1 長直播剪輯工作台 → 2 好辨識的素材 → 3 導覽一致性 → 4 創作者加值。0.2.0 已完成大部分階段 1。
-- 原始提案：同資料夾的 `claude-proposal-features-uiux.md`、`gemini-proposal.md`。
-- 外部擴充套件：0.2.1 已有（子程序 CLI + `orangelink-extension.json` + `@@ {json}` 進度行 + result.json，結果成為可復原的精華候選）。**尚未做**：MCP 的 `run_extension`、輸出 MP4/SRT 的 render 類動作；也還沒在使用者真實 Windows 上完整驗證。機制是通用的，公開文件不要點名使用者自用的 `stream-highlights-pipeline`（它的轉接器在它自己的 repo）。
-- 舊 TODO：字幕校對與編輯（0.2.0 已做）、長影片 Whisper 測試與進度、排程 AI 自動標籤。
+**長期維護（選配）**
+- 大型單檔拆分（`src/app.rs`、`src/ui/preview.rs`、`src/library.rs`）。
+- 未來升級 `eframe` 時連帶更新 `chrono`、`ttf-parser`、`paste` 等 unmaintained 警告套件與 GitHub Actions Node 版本。
 
 ## 7. 工作慣例
 

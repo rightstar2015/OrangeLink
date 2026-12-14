@@ -272,6 +272,15 @@ impl App {
                                         self.act(Action::ExportPremiereXmlFor(ids.clone()));
                                         ui.close_menu();
                                     }
+                                    ui.separator();
+                                    if ui.button(t!("匯出清冊（CSV）…")).clicked() {
+                                        self.act(Action::ExportInventory { ids: ids.clone(), json: false });
+                                        ui.close_menu();
+                                    }
+                                    if ui.button(t!("匯出清冊（JSON）…")).clicked() {
+                                        self.act(Action::ExportInventory { ids: ids.clone(), json: true });
+                                        ui.close_menu();
+                                    }
                                 });
                             }
                             if in_trash {
@@ -1227,6 +1236,15 @@ impl App {
             let label = if n > 1 { t!("Premiere 用 XML（{n} 個）…", n) } else { t!("Premiere 用 XML…").to_string() };
             if ui.button(label).clicked() {
                 self.act(Action::ExportPremiereXmlFor(targets.clone()));
+                ui.close_menu();
+            }
+            ui.separator();
+            if ui.button(t!("匯出清冊（CSV）…")).clicked() {
+                self.act(Action::ExportInventory { ids: targets.clone(), json: false });
+                ui.close_menu();
+            }
+            if ui.button(t!("匯出清冊（JSON）…")).clicked() {
+                self.act(Action::ExportInventory { ids: targets.clone(), json: true });
                 ui.close_menu();
             }
         });

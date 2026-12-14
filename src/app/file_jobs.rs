@@ -217,7 +217,115 @@ pub fn convert_image(src: &Path, dst: &Path, fmt: ImageExportFormat, quality: u8
     Ok(())
 }
 
+/// RFC 4180 CSV cell escaping.
+fn csv_cell(s: &str) -> String {
+    if s.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", s.replace('"', "\"\""))
+    } else {
+        s.to_string()
+    }
+}
+
+/// Builds a UTF-8 (with BOM for Excel on Windows) CSV inventory of `ids`.
+pub fn build_inventory_csv(lib: &crate::library::Library, ids: &[String]) -> String {
+    let mut out = String::from("\u{FEFF}");
+    let custom = &lib.meta.fields;
+    let mut header: Vec<String> = vec![
+        "id", "name", "kind", "ext", "path", "rating", "tags", "folders", "annotation", "width", "height", "duration", "size", "added_at",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    for f in custom {
+        header.push(csv_cell(f));
+    }
+    out.push_str(&header.join(","));
+    out.push_str("\r\n");
+    for id in ids {
+        let Some(it) = lib.items.get(id) else { continue };
+        let folders: Vec<&str> = it.folders.iter().filter_map(|fid| lib.folder_name(fid)).collect();
+        let added = chrono::DateTime::from_timestamp(it.added_at, 0)
+            .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default();
+        let mut row = vec![
+            csv_cell(&it.id),
+            csv_cell(&it.name),
+            format!("{:?}", it.kind).to_lowercase(),
+            csv_cell(&it.ext),
+            csv_cell(&lib.file_path(it).display().to_string()),
+            it.rating.to_string(),
+            csv_cell(&it.tags.join("; ")),
+            csv_cell(&folders.join("; ")),
+            csv_cell(&it.annotation),
+            it.width.to_string(),
+            it.height.to_string(),
+            it.duration.map(|d| format!("{d:.2}")).unwrap_or_default(),
+            it.size.to_string(),
+            csv_cell(&added),
+        ];
+        for f in custom {
+            row.push(csv_cell(it.fields.get(f).map(String::as_str).unwrap_or("")));
+        }
+        out.push_str(&row.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Builds a pretty-printed JSON inventory of `ids`.
+pub fn build_inventory_json(lib: &crate::library::Library, ids: &[String]) -> String {
+    let rows: Vec<serde_json::Value> = ids
+        .iter()
+        .filter_map(|id| lib.items.get(id))
+        .map(|it| {
+            let folders: Vec<&str> = it.folders.iter().filter_map(|fid| lib.folder_name(fid)).collect();
+            serde_json::json!({
+                "id": it.id,
+                "name": it.name,
+                "kind": format!("{:?}", it.kind).to_lowercase(),
+                "ext": it.ext,
+                "path": lib.file_path(it),
+                "rating": it.rating,
+                "tags": it.tags,
+                "folders": folders,
+                "annotation": it.annotation,
+                "width": it.width,
+                "height": it.height,
+                "duration": it.duration,
+                "size": it.size,
+                "added_at": it.added_at,
+                "fields": it.fields,
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&rows).unwrap_or_else(|_| "[]".into())
+}
+
 impl App {
+    pub(super) fn export_inventory(&mut self, ids: Vec<String>, as_json: bool) {
+        let Some(lib) = &self.lib else { return };
+        let ids = if ids.is_empty() { self.visible.clone() } else { ids };
+        if ids.is_empty() {
+            return;
+        }
+        let (ext, filter_name) = if as_json { ("json", "JSON") } else { ("csv", "CSV") };
+        let default_name = format!("{}_inventory.{ext}", sanitize_file_name(&lib.name()));
+        let Some(dest) = rfd::FileDialog::new()
+            .set_title(t!("匯出素材清冊"))
+            .set_file_name(&default_name)
+            .add_filter(filter_name, &[ext])
+            .save_file()
+        else {
+            return;
+        };
+        let content = if as_json { build_inventory_json(lib, &ids) } else { build_inventory_csv(lib, &ids) };
+        let n = ids.len();
+        match std::fs::write(&dest, content.as_bytes()) {
+            Ok(()) => self.toast_with(t!("已匯出 {n} 個項目的清冊", n), t!("在檔案總管中顯示"), Action::RevealPath(dest)),
+            Err(e) => self.toast_error(t!("無法匯出清冊：{e}", e)),
+        }
+    }
+
     /// Asks for a folder, then converts/resizes the selected images there in the background.
     pub(crate) fn start_convert_images(&mut self, ids: Vec<String>, fmt: ImageExportFormat, quality: u8, max_edge: u32) {
         if self.files.copy.is_some() {
@@ -586,5 +694,37 @@ mod tests {
         assert_eq!((out_webp.width(), out_webp.height()), (400, 200));
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn inventory_export_escapes_csv_with_bom_and_emits_valid_json() {
+        let root = std::env::temp_dir().join(format!("orangelink-inv-{}", crate::model::new_id()));
+        let mut lib = crate::library::Library::create(&root).unwrap();
+        lib.add_field("授權");
+        let fid = lib.add_folder("封面", None);
+        let mut it: crate::model::Item = serde_json::from_value(serde_json::json!({
+            "id": "i1", "name": "Hero, \"Final\"", "file_name": "hero.png", "ext": "png",
+            "kind": "image", "size": 1024, "width": 1920, "height": 1080, "added_at": 1700000000, "modified_at": 1700000000
+        }))
+        .unwrap();
+        it.rating = 5;
+        it.tags = vec!["主視覺".into(), "商用".into()];
+        it.folders = vec![fid];
+        it.annotation = "第一行\n第二行".into();
+        it.fields.insert("授權".into(), "內部專用".into());
+        lib.insert_item(it);
+
+        let csv = build_inventory_csv(&lib, &["i1".into()]);
+        assert!(csv.starts_with('\u{FEFF}'), "UTF-8 BOM for Excel");
+        assert!(csv.contains("\"Hero, \"\"Final\"\"\""), "RFC 4180 quote escaping: {csv}");
+        assert!(csv.contains("內部專用"), "custom field included: {csv}");
+        assert!(csv.contains("封面"), "folder name resolved: {csv}");
+
+        let json_str = build_inventory_json(&lib, &["i1".into()]);
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
+        assert_eq!(parsed[0]["name"], "Hero, \"Final\"");
+        assert_eq!(parsed[0]["fields"]["授權"], "內部專用");
+        assert_eq!(parsed[0]["folders"][0], "封面");
+        let _ = fs::remove_dir_all(&root);
     }
 }

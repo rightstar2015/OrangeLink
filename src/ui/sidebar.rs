@@ -154,6 +154,14 @@ impl App {
                         self.act(Action::ExportPremiereXml);
                         ui.close_menu();
                     }
+                    if ui.button(t!("匯出清冊（CSV）…")).clicked() {
+                        self.act(Action::ExportInventory { ids: Vec::new(), json: false });
+                        ui.close_menu();
+                    }
+                    if ui.button(t!("匯出清冊（JSON）…")).clicked() {
+                        self.act(Action::ExportInventory { ids: Vec::new(), json: true });
+                        ui.close_menu();
+                    }
                     if ui.button(t!("開啟資源庫資料夾")).clicked() {
                         let _ = open::that_detached(&lib.root);
                         ui.close_menu();

@@ -1562,5 +1562,10 @@
  "JPG 品質": "JPG quality",
  "最大邊長（0 = 原尺寸）": "Max edge px (0 = original)",
  "選擇輸出資料夾並開始…": "Choose folder & start…",
- "選取的項目中沒有可轉換的圖片": "No convertible images in selection"
+ "選取的項目中沒有可轉換的圖片": "No convertible images in selection",
+ "匯出清冊（CSV）…": "Export inventory (CSV)…",
+ "匯出清冊（JSON）…": "Export inventory (JSON)…",
+ "匯出素材清冊": "Export Asset Inventory",
+ "已匯出 {n} 個項目的清冊": "Exported inventory for {n} item(s)",
+ "無法匯出清冊：{e}": "Failed to export inventory: {e}"
 }

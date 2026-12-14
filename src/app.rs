@@ -337,6 +337,7 @@ pub enum Action {
     MoveFolder(String, Option<String>),
     BatchRename(Vec<String>),
     OpenConvertImages(Vec<String>),
+    ExportInventory { ids: Vec<String>, json: bool },
     ToggleSlideshow,
     ToggleSmart(String),
     MoveSmart(String, Option<String>),

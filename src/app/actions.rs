@@ -751,6 +751,7 @@ impl App {
                     });
                 }
             }
+            Action::ExportInventory { ids, json } => self.export_inventory(ids, json),
             Action::ToggleSlideshow => {
                 self.slideshow = if self.slideshow.is_some() { None } else { Some(self.now) };
             }

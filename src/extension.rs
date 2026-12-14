@@ -32,6 +32,7 @@ const ARG_MAX: usize = 1024;
 const ACTIONS_MAX: usize = 16;
 const OPTIONS_MAX: usize = 16;
 pub const CLIPS_MAX: usize = 200;
+pub const FILES_MAX: usize = 50;
 pub const CLIP_NAME_MAX: usize = 80;
 pub const CLIP_NOTE_MAX: usize = 2000;
 /// Lines of the program's output kept for the log when it fails.
@@ -56,6 +57,12 @@ pub struct Manifest {
     pub ui: Option<(String, Vec<String>)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionReturns {
+    Clips,
+    Render,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExtAction {
     pub id: String,
@@ -63,6 +70,7 @@ pub struct ExtAction {
     pub kinds: Vec<MediaKind>,
     pub min_duration: f64,
     pub run: Vec<String>,
+    pub returns: ActionReturns,
     pub options: Vec<BoolOption>,
 }
 
@@ -230,9 +238,11 @@ impl Manifest {
                 return Err(t!("動作 id「{id}」重複", id = a.id));
             }
             let what = t!("動作「{id}」", id = a.id);
-            if a.returns != "clips" {
-                return Err(t!("{what}的 returns 目前只支援 clips", what));
-            }
+            let returns = match a.returns.as_str() {
+                "clips" => ActionReturns::Clips,
+                "render" => ActionReturns::Render,
+                _ => return Err(t!("{what}的 returns 只支援 clips 或 render", what)),
+            };
             check_args(&what, &a.run, &[REQUEST, RESULT])?;
             if !a.run.iter().any(|x| x == REQUEST) || !a.run.iter().any(|x| x == RESULT) {
                 return Err(t!("{what}的 run 要有 {REQUEST} 和 {RESULT}", what, REQUEST, RESULT));
@@ -263,7 +273,7 @@ impl Manifest {
                 }
                 options.push(BoolOption { id: o.id, label: label(t!("選項名稱"), &o.label)?, default: o.default });
             }
-            actions.push(ExtAction { id: a.id, label: label(t!("動作名稱"), &a.label)?, kinds, min_duration: min, run: a.run, options });
+            actions.push(ExtAction { id: a.id, label: label(t!("動作名稱"), &a.label)?, kinds, min_duration: min, run: a.run, returns, options });
         }
         let check = match raw.check {
             Some(run) => {
@@ -373,7 +383,10 @@ pub struct Proposal {
 #[serde(deny_unknown_fields)]
 struct RawResult {
     protocol: u32,
+    #[serde(default)]
     clips: Vec<RawClip>,
+    #[serde(default)]
+    files: Vec<String>,
     #[serde(default)]
     message: Option<String>,
 }
@@ -393,10 +406,11 @@ struct RawClip {
     crop_x: Option<f64>,
 }
 
-/// What the extension answered: the candidates, and a line it wants shown.
+/// What the extension answered: candidate clips and/or rendered files, and a line it wants shown.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Answer {
     pub clips: Vec<Proposal>,
+    pub files: Vec<PathBuf>,
     pub message: Option<String>,
 }
 
@@ -448,7 +462,19 @@ pub fn parse_result(bytes: &[u8], duration: Option<f64>) -> Result<Answer, Strin
         });
     }
     clips.sort_by(|a, b| a.start.total_cmp(&b.start));
-    Ok(Answer { clips, message: raw.message.as_deref().and_then(|s| clean_text(s, 200)) })
+    if raw.files.len() > FILES_MAX {
+        return Err(t!("輸出檔案太多（{n} 個，最多 {FILES_MAX} 個）", n = raw.files.len(), FILES_MAX));
+    }
+    let mut files = Vec::new();
+    for (n, raw_path) in raw.files.into_iter().enumerate() {
+        let p = PathBuf::from(raw_path.trim());
+        if raw_path.trim().is_empty() || !p.is_file() {
+            return Err(t!("第 {n} 個輸出檔案不存在：{path}", n = n + 1, path = raw_path));
+        }
+        let abs = crate::importer::dunce_abs(&p).map_err(|e| t!("第 {n} 個輸出檔案路徑無效：{e}", n = n + 1, e))?;
+        files.push(abs);
+    }
+    Ok(Answer { clips, files, message: raw.message.as_deref().and_then(|s| clean_text(s, 200)) })
 }
 
 /// A progress line: `@@ {"progress": 0.4, "message": "…"}`, or the step lines
@@ -716,6 +742,32 @@ mod tests {
         // Nor does its environment check.
         let err = run_check(&dir, &job.trusted, &AtomicBool::new(false)).unwrap_err();
         assert!(err.contains("改過"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn render_actions_accept_existing_output_files_and_reject_missing_ones() {
+        let m = Manifest::parse(&with("returns", serde_json::json!("render"))).unwrap();
+        assert_eq!(m.actions[0].returns, ActionReturns::Render);
+
+        let dir = std::env::temp_dir().join(format!("orangelink-ext-render-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_mp4 = dir.join("clip.mp4");
+        std::fs::write(&out_mp4, b"fake mp4").unwrap();
+        let ok_json = serde_json::json!({
+            "protocol": PROTOCOL,
+            "files": [out_mp4.to_string_lossy()],
+            "message": "done"
+        });
+        let ans = parse_result(ok_json.to_string().as_bytes(), Some(120.0)).unwrap();
+        assert_eq!(ans.files.len(), 1);
+        assert!(ans.clips.is_empty());
+
+        let missing_json = serde_json::json!({
+            "protocol": PROTOCOL,
+            "files": [dir.join("missing.mp4").to_string_lossy()]
+        });
+        assert!(parse_result(missing_json.to_string().as_bytes(), Some(120.0)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

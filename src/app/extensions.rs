@@ -246,12 +246,27 @@ impl App {
         self.start_next_extension();
     }
 
-    /// The answer's clips replace the item's unkept candidates; one undo step.
+    /// The answer's clips replace the item's unkept candidates (one undo step),
+    /// and any rendered files are imported and linked back to the source item.
     fn apply_answer(&mut self, task: &Task, label: &str, name: &str, answer: &Answer) {
         if !self.lib.as_ref().is_some_and(|l| l.items.contains_key(&task.item)) {
             return;
         }
         let message = answer.message.as_ref().map_or(String::new(), |m| format!("（{m}）"));
+        if !answer.files.is_empty() {
+            for path in &answer.files {
+                if let Some(key) = crate::importer::path_key(path) {
+                    self.links.link_to.insert(key, super::LinkTo::Item(task.item.clone()));
+                }
+            }
+            let n = answer.files.len();
+            let ctx = self.egui_ctx.clone();
+            self.start_import(&ctx, answer.files.clone(), false, None, Vec::new(), false);
+            self.toast(t!("「{name}」：「{label}」產出了 {n} 個檔案，匯入中{message}", name, label, n, message));
+            if answer.clips.is_empty() {
+                return;
+            }
+        }
         if answer.clips.is_empty() {
             return self.toast(t!("「{name}」：「{label}」沒有找到候選{message}", name, label, message));
         }
@@ -404,6 +419,7 @@ mod tests {
     #[test]
     fn an_answer_becomes_numbered_candidates_that_say_where_they_came_from() {
         let answer = Answer {
+            files: Vec::new(),
             clips: vec![
                 extension::Proposal { start: 10.0, end: 20.0, title: Some("開場".into()), note: Some("聊天 ×3".into()), score: Some(2.0), crop_x: None },
                 extension::Proposal { start: 30.0, end: 40.0, title: None, note: None, score: None, crop_x: Some(0.3) },

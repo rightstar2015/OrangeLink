@@ -733,13 +733,13 @@ mod tests {
         let comfortable = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
         assert!(comfortable.x > compact.x && comfortable.y > compact.y);
 
-        set_theme_state(ThemePreset::MujiWarm, true, None);
-        let muji_r = rounding();
-        set_theme_state(ThemePreset::MonochromePro, true, Some([40, 180, 220]));
-        let mono_r = rounding();
-        assert_eq!(accent(), Color32::from_rgb(40, 180, 220));
+        let muji_r = preset_tokens(ThemePreset::MujiWarm, true).rounding;
+        let mono_r = preset_tokens(ThemePreset::MonochromePro, true).rounding;
         assert!(muji_r > mono_r, "MujiWarm should have rounder corners than MonochromePro ({muji_r} vs {mono_r})");
-        set_theme_state(ThemePreset::ClassicOrange, false, None);
-        assert_eq!(accent(), DARK.accent);
+
+        let custom = apply_accent(*preset_tokens(ThemePreset::MonochromePro, true), Some([40, 180, 220]), true);
+        assert_eq!(custom.accent, Color32::from_rgb(40, 180, 220));
+        assert_eq!(decode_accent(encode_accent(Some([40, 180, 220]))), Some([40, 180, 220]));
+        assert_eq!(decode_accent(encode_accent(None)), None);
     }
 }

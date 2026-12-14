@@ -36,7 +36,17 @@ fn lexical_clean(p: &Path) -> PathBuf {
 }
 
 fn norm_lower(p: &Path) -> String {
-    let resolved = crate::importer::dunce_abs(p).unwrap_or_else(|_| lexical_clean(p));
+    let cleaned = lexical_clean(p);
+    let resolved = crate::importer::dunce_abs(&cleaned).unwrap_or_else(|_| {
+        // Resolve the parent when the leaf file does not exist yet so 8.3 short
+        // path components (e.g. `RUNNER~1` on Windows CI) match the canonical root.
+        match (cleaned.parent(), cleaned.file_name()) {
+            (Some(parent), Some(name)) => crate::importer::dunce_abs(parent)
+                .map(|abs_parent| abs_parent.join(name))
+                .unwrap_or(cleaned),
+            _ => cleaned,
+        }
+    });
     let raw = resolved.to_string_lossy();
     let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
     stripped.trim_end_matches(['\\', '/']).to_lowercase()

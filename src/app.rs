@@ -198,6 +198,8 @@ struct ViewKey {
     exts: Vec<String>,
     min_rating: u8,
     color: Option<[u8; 3]>,
+    orientation: Option<crate::model::Orientation>,
+    field_filter: Option<(String, String)>,
     /// The shortcut search matches loosely.
     summoned: bool,
     sort: SortKey,
@@ -839,6 +841,9 @@ pub struct App {
     pub format_cache: RefCell<(Option<u64>, crate::ui::FormatGroups)>,
     pub min_rating: u8,
     pub color_filter: Option<[u8; 3]>,
+    pub orientation_filter: Option<crate::model::Orientation>,
+    pub field_filter: Option<(String, String)>,
+    pub field_filter_draft: (String, String),
     pub sort: SortKey,
     pub sort_desc: bool,
 
@@ -1131,6 +1136,9 @@ impl App {
             format_cache: RefCell::new((None, Vec::new())),
             min_rating: 0,
             color_filter: None,
+            orientation_filter: None,
+            field_filter: None,
+            field_filter_draft: (String::new(), String::new()),
             sort: SortKey::Added,
             sort_desc: true,
             selected: HashSet::new(),
@@ -1575,6 +1583,9 @@ impl App {
                 self.ext_filter.clear();
                 self.min_rating = 0;
                 self.color_filter = None;
+                self.orientation_filter = None;
+                self.field_filter = None;
+                self.field_filter_draft = (String::new(), String::new());
                 self.filter_open = false;
                 self.syntax_open = false;
                 self.field_drafts.clear();
@@ -1615,6 +1626,8 @@ impl App {
             exts: self.ext_filter.clone(),
             min_rating: self.min_rating,
             color: self.color_filter,
+            orientation: self.orientation_filter,
+            field_filter: self.field_filter.clone(),
             kind: match &self.view {
                 View::Kind(k) if !everywhere => Some(*k),
                 _ => None,
@@ -1633,6 +1646,8 @@ impl App {
             exts: self.ext_filter.clone(),
             min_rating: self.min_rating,
             color: self.color_filter,
+            orientation: self.orientation_filter,
+            field_filter: self.field_filter.clone(),
             summoned: self.summoned,
             sort: self.sort,
             sort_desc: self.sort_desc,
@@ -1651,6 +1666,8 @@ impl App {
             && k.exts == self.ext_filter
             && k.min_rating == self.min_rating
             && k.color == self.color_filter
+            && k.orientation == self.orientation_filter
+            && k.field_filter == self.field_filter
             && k.summoned == self.summoned
             && k.sort == self.sort
             && k.sort_desc == self.sort_desc
@@ -2929,16 +2946,13 @@ impl App {
             // What was shown is a step back at once (not after the usual
             // pause for typing), and the way back is said.
             self.history_step_now();
-            let filtered = !matches!(self.view, View::All) || !self.search.trim().is_empty() || !self.tag_filter.is_empty() || !self.ext_filter.is_empty() || self.min_rating > 0 || self.color_filter.is_some();
+            let filtered = !matches!(self.view, View::All) || !self.search.trim().is_empty() || self.has_filters();
             if filtered && self.lib.is_some() {
                 self.toast(t!("已清除篩選以顯示這個項目；Alt+← 回到原本的畫面"));
             }
             self.view = View::All;
             self.search.clear();
-            self.tag_filter.clear();
-            self.ext_filter.clear();
-            self.min_rating = 0;
-            self.color_filter = None;
+            self.clear_filters();
         }
     }
 
@@ -3167,10 +3181,7 @@ impl App {
                 let id = lib.add_smart_folder(&name, filter, parent, false);
                 // Show the new smart folder with a clean toolbar.
                 self.search.clear();
-                self.tag_filter.clear();
-                self.ext_filter.clear();
-                self.min_rating = 0;
-                self.color_filter = None;
+                self.clear_filters();
                 self.view = View::Smart(id);
             }
         }

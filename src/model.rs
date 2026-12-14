@@ -218,13 +218,28 @@ pub struct SavedFilter {
     pub never_used: bool,
     /// Used (opened, dragged out, exported) within the last N days.
     pub used_days: Option<u32>,
+    /// Match a custom field: `(field_name, value_substring)`; empty value means filled in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_filter: Option<(String, String)>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Orientation {
     Landscape,
     Portrait,
     Square,
+}
+
+impl Orientation {
+    pub const ALL: [Orientation; 3] = [Orientation::Landscape, Orientation::Portrait, Orientation::Square];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Orientation::Landscape => t!("橫式"),
+            Orientation::Portrait => t!("直式"),
+            Orientation::Square => t!("方形"),
+        }
+    }
 }
 
 impl SavedFilter {

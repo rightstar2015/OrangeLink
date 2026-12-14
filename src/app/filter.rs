@@ -465,6 +465,15 @@ impl Criteria {
             && (!f.missing || self.missing.contains(&it.id))
             && (!f.never_used || it.use_count == 0)
             && self.used_after.is_none_or(|t| it.last_used.is_some_and(|u| u >= t))
+            && f.field_filter.as_ref().is_none_or(|(key, val)| {
+                let key_l = key.to_lowercase();
+                let val_l = val.trim().to_lowercase();
+                it.fields.iter().any(|(k, v)| {
+                    k.to_lowercase() == key_l
+                        && !v.trim().is_empty()
+                        && (val_l.is_empty() || v.to_lowercase().contains(&val_l))
+                })
+            })
     }
 
     pub(super) fn matches(&self, it: &Item) -> bool {
@@ -635,5 +644,25 @@ mod tests {
         assert_eq!(parse_duration("2分30秒"), Some(150.0));
         assert_eq!(parse_duration("abc"), None);
         assert_eq!(parse_duration(""), None);
+    }
+
+    #[test]
+    fn orientation_and_custom_field_filters_match_expected_items() {
+        let mut wide = item("wide", "png", &[], 0, None, 1920, 1080);
+        wide.fields.insert("授權".into(), "商用可".into());
+        let mut tall = item("tall", "mp4", &[], 0, Some(30.0), 1080, 1920);
+        tall.fields.insert("授權".into(), "僅限內部".into());
+        let sq = item("sq", "png", &[], 0, None, 1000, 1000);
+        let items = [wide, tall, sq];
+
+        let run = |f: SavedFilter| -> Vec<String> {
+            let c = Criteria::new(&f);
+            items.iter().filter(|it| c.matches(it)).map(|it| it.id.clone()).collect()
+        };
+        assert_eq!(run(SavedFilter { orientation: Some(crate::model::Orientation::Landscape), ..Default::default() }), ["wide"]);
+        assert_eq!(run(SavedFilter { orientation: Some(crate::model::Orientation::Portrait), ..Default::default() }), ["tall"]);
+        assert_eq!(run(SavedFilter { orientation: Some(crate::model::Orientation::Square), ..Default::default() }), ["sq"]);
+        assert_eq!(run(SavedFilter { field_filter: Some(("授權".into(), String::new())), ..Default::default() }), ["wide", "tall"]);
+        assert_eq!(run(SavedFilter { field_filter: Some(("授權".into(), "內部".into())), ..Default::default() }), ["tall"]);
     }
 }

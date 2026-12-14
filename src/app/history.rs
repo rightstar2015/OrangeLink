@@ -14,6 +14,8 @@ pub struct NavFilter {
     exts: Vec<String>,
     rating: u8,
     color: Option<[u8; 3]>,
+    orientation: Option<crate::model::Orientation>,
+    field_filter: Option<(String, String)>,
 }
 
 struct NavEntry {
@@ -58,6 +60,8 @@ impl App {
             exts: self.ext_filter.clone(),
             rating: self.min_rating,
             color: self.color_filter,
+            orientation: self.orientation_filter,
+            field_filter: self.field_filter.clone(),
         }
     }
 
@@ -143,6 +147,8 @@ impl App {
         self.ext_filter = f.exts.clone();
         self.min_rating = f.rating;
         self.color_filter = f.color;
+        self.orientation_filter = f.orientation;
+        self.field_filter = f.field_filter.clone();
         let lib = self.lib.as_ref();
         self.selected = entry.selected.iter().filter(|id| lib.is_some_and(|l| l.items.contains_key(*id))).cloned().collect();
         self.anchor = entry.selected.last().cloned();

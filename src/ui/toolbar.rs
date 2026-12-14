@@ -174,12 +174,16 @@ impl App {
         ui.memory_mut(|m| m.open_popup(id));
     }
 
-    /// Conditions set in the filter popover (formats, rating, colour).
+    /// Conditions set in the filter popover (formats, rating, orientation, custom field, colour).
     pub fn filter_count(&self) -> usize {
-        usize::from(!self.ext_filter.is_empty()) + usize::from(self.min_rating > 0) + usize::from(self.color_filter.is_some())
+        usize::from(!self.ext_filter.is_empty())
+            + usize::from(self.min_rating > 0)
+            + usize::from(self.color_filter.is_some())
+            + usize::from(self.orientation_filter.is_some())
+            + usize::from(self.field_filter.is_some())
     }
 
-    /// Whether any filter cleared by "全部清除" is active (tags, formats, rating, colour).
+    /// Whether any filter cleared by "全部清除" is active (tags, formats, rating, orientation, custom field, colour).
     pub fn has_filters(&self) -> bool {
         !self.tag_filter.is_empty() || self.filter_count() > 0
     }
@@ -189,6 +193,8 @@ impl App {
         self.ext_filter.clear();
         self.min_rating = 0;
         self.color_filter = None;
+        self.orientation_filter = None;
+        self.field_filter = None;
     }
 
     /// The formats list, rebuilt only when the library changes.
@@ -441,6 +447,47 @@ impl App {
                     ui.separator();
 
                     ui.horizontal(|ui| {
+                        ui.label(RichText::new(t!("方向")).strong());
+                        ui.selectable_value(&mut self.orientation_filter, None, t!("不限"));
+                        for ori in crate::model::Orientation::ALL {
+                            ui.selectable_value(&mut self.orientation_filter, Some(ori), ori.label());
+                        }
+                    });
+                    let defined_fields: Vec<String> = self.lib.as_ref().map(|l| l.meta.fields.clone()).unwrap_or_default();
+                    if !defined_fields.is_empty() {
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(t!("自訂欄位")).strong());
+                            if self.field_filter.is_some() && ui.small_button(t!("清除")).clicked() {
+                                self.field_filter = None;
+                            }
+                        });
+                        if self.field_filter_draft.0.is_empty() || !defined_fields.contains(&self.field_filter_draft.0) {
+                            self.field_filter_draft.0 = defined_fields[0].clone();
+                        }
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("filter-custom-field")
+                                .selected_text(&self.field_filter_draft.0)
+                                .width(110.0)
+                                .show_ui(ui, |ui| {
+                                    for name in &defined_fields {
+                                        ui.selectable_value(&mut self.field_filter_draft.0, name.clone(), name);
+                                    }
+                                });
+                            let r = ui.add(
+                                egui::TextEdit::singleline(&mut self.field_filter_draft.1)
+                                    .desired_width(150.0)
+                                    .hint_text(t!("含此欄位或符合值…")),
+                            );
+                            let apply = ui.button(t!("套用")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
+                            if apply && !self.field_filter_draft.0.is_empty() {
+                                self.field_filter = Some((self.field_filter_draft.0.clone(), self.field_filter_draft.1.trim().to_string()));
+                            }
+                        });
+                    }
+                    ui.separator();
+
+                    ui.horizontal(|ui| {
                         ui.label(RichText::new(t!("顏色")).strong());
                         if self.color_filter.is_some() && ui.small_button(t!("清除")).clicked() {
                             self.color_filter = None;
@@ -536,6 +583,17 @@ impl App {
                     }
                     if self.min_rating > 0 && accent_chip(ui, &t!("★{min_rating} 以上", min_rating = self.min_rating)) {
                         self.min_rating = 0;
+                    }
+                    if let Some(ori) = self.orientation_filter {
+                        if accent_chip(ui, ori.label()) {
+                            self.orientation_filter = None;
+                        }
+                    }
+                    if let Some((k, v)) = self.field_filter.clone() {
+                        let label = if v.is_empty() { format!("{k}:*") } else { format!("{k}:{v}") };
+                        if accent_chip(ui, &label) {
+                            self.field_filter = None;
+                        }
                     }
                     if let Some(c) = self.color_filter {
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());

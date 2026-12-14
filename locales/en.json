@@ -1539,5 +1539,10 @@
  "水平翻轉（僅預覽，不改原檔）": "Flip horizontally (preview only)",
  "顯示透明底棋盤格": "Show transparency checkerboard",
  "極簡看圖模式（隱藏縮圖上的檔名與標籤膠囊）": "Clean gallery mode (hide filenames and corner badges)",
- "切換極簡看圖模式": "Toggle clean gallery mode"
+ "切換極簡看圖模式": "Toggle clean gallery mode",
+ "方向": "Orientation",
+ "橫式": "Landscape",
+ "直式": "Portrait",
+ "方形": "Square",
+ "含此欄位或符合值…": "Contains value (or leave empty)…"
 }

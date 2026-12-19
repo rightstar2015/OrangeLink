@@ -138,6 +138,13 @@ impl App {
                 .response
                 .on_hover_text(t!("將選取的片段依時間順序合併成單一影片輸出"));
             }
+            if any {
+                let nle_btn = egui::Button::new(RichText::new(t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label())).small());
+                if ui.add(nle_btn).on_hover_text(t!("將選取的片段依目前順序批次傳送到剪輯軟體時間軸")).clicked() {
+                    let pairs: Vec<(String, String)> = sel.iter().map(|cid| (id.to_string(), cid.clone())).collect();
+                    pending.push(Action::SendToNle { ids: vec![id.to_string()], clips: pairs });
+                }
+            }
             if ui.add_enabled(any, egui::Button::new(RichText::new(t!("刪除")).small())).on_hover_text("Delete").clicked() {
                 pending.push(Action::DeleteClips(id.to_string(), sel.clone()));
             }
@@ -224,7 +231,7 @@ impl App {
                                 });
                                 let nle_label = t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label());
                                 if ui.button(nle_label).clicked() {
-                                    pending.push(Action::SendToNle { ids: vec![id.to_string()], clip: Some((id.to_string(), c.id.clone())) });
+                                    pending.push(Action::SendToNle { ids: vec![id.to_string()], clips: vec![(id.to_string(), c.id.clone())] });
                                     ui.close_menu();
                                 }
                                 if ui.button(t!("重新命名")).clicked() {
@@ -357,6 +364,14 @@ impl App {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button(t!("更換…")).clicked() {
                             pending.push(Action::PickSubtitle(id.to_string()));
+                        }
+                        if !subs.cues.is_empty()
+                            && ui
+                                .small_button(t!("匯出 ASS 樣式字幕…"))
+                                .on_hover_text(t!("套用目前的燒入字幕樣式模板，匯出完整 .ass 字幕檔"))
+                                .clicked()
+                        {
+                            pending.push(Action::ExportAssSubtitles(id.to_string()));
                         }
                     });
                 });

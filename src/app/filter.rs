@@ -104,10 +104,106 @@ impl Cmp {
     }
 }
 
+/// Pre-lowercased text and field cache keyed by library revision, eliminating
+/// repeated `to_lowercase()` allocations across tens of thousands of items and
+/// long subtitle transcripts while typing in the search box or counting smart folders.
+#[derive(Default)]
+pub struct SearchIndex {
+    revision: Option<u64>,
+    entries: HashMap<String, IndexedItem>,
+}
+
+pub struct IndexedItem {
+    signature: (i64, usize, usize, usize, usize, usize, usize),
+    /// NUL-separated lowercased searchable text (`name\0annotation\0url\0ext\0tags\0fields\0clips\0subtitles`).
+    haystack: String,
+    tags_lower: Vec<String>,
+    fields_lower: Vec<(String, String)>,
+}
+
+impl IndexedItem {
+    fn sig(it: &Item) -> (i64, usize, usize, usize, usize, usize, usize) {
+        (
+            it.modified_at,
+            it.name.len(),
+            it.annotation.len(),
+            it.tags.len(),
+            it.fields.len(),
+            it.clips.len(),
+            it.text.as_ref().map_or(0, String::len),
+        )
+    }
+
+    fn build(it: &Item) -> Self {
+        let sub_len = it.text.as_ref().map_or(0, String::len);
+        let mut hay = String::with_capacity(it.name.len() + it.annotation.len() + it.url.len() + sub_len + 64);
+        hay.push_str(&it.name.to_lowercase());
+        hay.push('\0');
+        hay.push_str(&it.annotation.to_lowercase());
+        hay.push('\0');
+        hay.push_str(&it.url.to_lowercase());
+        hay.push('\0');
+        hay.push_str(&it.ext.to_lowercase());
+        let mut tags_lower = Vec::with_capacity(it.tags.len());
+        for t in &it.tags {
+            let tl = t.to_lowercase();
+            hay.push('\0');
+            hay.push_str(&tl);
+            tags_lower.push(tl);
+        }
+        let mut fields_lower = Vec::with_capacity(it.fields.len());
+        for (k, v) in &it.fields {
+            let kl = k.to_lowercase();
+            let vl = v.to_lowercase();
+            hay.push('\0');
+            hay.push_str(&vl);
+            fields_lower.push((kl, vl));
+        }
+        for c in &it.clips {
+            hay.push('\0');
+            hay.push_str(&c.name.to_lowercase());
+        }
+        if let Some(txt) = &it.text {
+            hay.push('\0');
+            hay.push_str(&txt.to_lowercase());
+        }
+        Self {
+            signature: Self::sig(it),
+            haystack: hay,
+            tags_lower,
+            fields_lower,
+        }
+    }
+}
+
+impl SearchIndex {
+    pub fn sync(&mut self, lib: &crate::library::Library) {
+        if self.revision == Some(lib.revision) {
+            return;
+        }
+        self.entries.retain(|id, _| lib.items.contains_key(id));
+        for (id, it) in &lib.items {
+            let sig = IndexedItem::sig(it);
+            let needs_rebuild = self.entries.get(id).is_none_or(|e| e.signature != sig);
+            if needs_rebuild {
+                self.entries.insert(id.clone(), IndexedItem::build(it));
+            }
+        }
+        self.revision = Some(lib.revision);
+    }
+
+    pub fn get(&self, id: &str) -> Option<&IndexedItem> {
+        self.entries.get(id)
+    }
+}
+
 impl Atom {
-    fn matches(&self, it: &Item) -> bool {
+    fn matches_indexed(&self, it: &Item, idx: Option<&IndexedItem>) -> bool {
         match self {
             Atom::Text(term) => {
+                if let Some(idx) = idx {
+                    return field_term_matches_indexed(idx, &term.text) || idx.haystack.contains(&term.text);
+                }
                 field_term_matches(it, &term.text)
                     || term.found_in(&it.name)
                     || it.tags.iter().any(|t| term.found_in(t))
@@ -118,7 +214,10 @@ impl Atom {
                     || it.fields.values().any(|v| term.found_in(v))
                     || it.clips.iter().any(|c| term.found_in(&c.name))
             }
-            Atom::Tag(t) => it.tags.iter().any(|x| x.to_lowercase() == *t),
+            Atom::Tag(t) => match idx {
+                Some(idx) => idx.tags_lower.iter().any(|x| x == t),
+                None => it.tags.iter().any(|x| x.to_lowercase() == *t),
+            },
             Atom::Ext(e) => it.ext == *e,
             Atom::Kind(k) => it.kind == *k,
             Atom::Number(key, cmp, v) => {
@@ -479,17 +578,43 @@ impl Criteria {
     }
 
     pub(super) fn matches(&self, it: &Item) -> bool {
+        self.matches_with_index(it, None)
+    }
+
+    pub(super) fn matches_with_index(&self, it: &Item, idx: Option<&IndexedItem>) -> bool {
         let f = &self.filter;
-        if !self.clauses.iter().all(|c| c.any.iter().any(|(neg, a)| a.matches(it) != *neg)) {
+        if !self.clauses.iter().all(|c| c.any.iter().any(|(neg, a)| a.matches_indexed(it, idx) != *neg)) {
             return false;
         }
-        self.matches_extra(it)
+        self.matches_extra_indexed(it, idx)
             && f.tags.iter().all(|t| it.tags.contains(t))
             && f.ext.as_ref().is_none_or(|e| it.ext == *e)
             && it.rating >= f.min_rating
             && f.kind.is_none_or(|k| it.kind == k)
             && f.color.is_none_or(|c| it.palette.iter().any(|p| p.ratio >= 0.04 && color_distance(p.rgb, c) < 110.0))
     }
+
+    fn matches_extra_indexed(&self, it: &Item, idx: Option<&IndexedItem>) -> bool {
+        if let (Some(idx), Some((key, val))) = (idx, &self.filter.field_filter) {
+            let key_l = key.to_lowercase();
+            let val_l = val.trim().to_lowercase();
+            let field_ok = idx
+                .fields_lower
+                .iter()
+                .any(|(k, v)| *k == key_l && !v.trim().is_empty() && (val_l.is_empty() || v.contains(&val_l)));
+            if !field_ok {
+                return false;
+            }
+        }
+        self.matches_extra(it)
+    }
+}
+
+fn field_term_matches_indexed(idx: &IndexedItem, term: &str) -> bool {
+    let Some((key, value)) = term.split_once([':', '：']) else { return false };
+    idx.fields_lower
+        .iter()
+        .any(|(k, v)| k == key && !v.trim().is_empty() && v.contains(value))
 }
 
 /// `欄位:值` (or `欄位：值`) matches items whose custom field contains the value;
@@ -666,5 +791,37 @@ mod tests {
         assert_eq!(run(SavedFilter { orientation: Some(crate::model::Orientation::Square), ..Default::default() }), ["sq"]);
         assert_eq!(run(SavedFilter { field_filter: Some(("授權".into(), String::new())), ..Default::default() }), ["wide", "tall"]);
         assert_eq!(run(SavedFilter { field_filter: Some(("授權".into(), "內部".into())), ..Default::default() }), ["tall"]);
+    }
+
+    #[test]
+    fn search_index_matches_without_cross_field_bleed_and_updates_incrementally() {
+        let root = std::env::temp_dir().join(format!("orangelink-sidx-{}", crate::model::new_id()));
+        let mut lib = crate::library::Library::create(&root).unwrap();
+        let mut a = item("Alpha", "mp4", &["Beta"], 4, Some(10.0), 1920, 1080);
+        a.text = Some("大家好 歡迎來到實況".into());
+        a.fields.insert("客戶".into(), "Orange Studio".into());
+        lib.insert_item(a);
+
+        let mut idx = SearchIndex::default();
+        idx.sync(&lib);
+        let it = &lib.items["Alpha"];
+        let hit = |q: &str| {
+            let c = Criteria::new(&SavedFilter { search: q.into(), ..Default::default() });
+            c.matches_with_index(it, idx.get(&it.id))
+        };
+        assert!(hit("alpha"));
+        assert!(hit("#beta"));
+        assert!(hit("歡迎來到實況"));
+        assert!(hit("客戶:orange"));
+        assert!(!hit("alphabeta"), "NUL separator prevents cross-field concatenation false positives");
+
+        // Mutate item and bump revision: SearchIndex updates incrementally.
+        lib.items.get_mut("Alpha").unwrap().tags.push("精華".into());
+        lib.touch("Alpha");
+        idx.sync(&lib);
+        let it = &lib.items["Alpha"];
+        let c = Criteria::new(&SavedFilter { search: "#精華".into(), ..Default::default() });
+        assert!(c.matches_with_index(it, idx.get(&it.id)));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+### 新增
+- **NLE 橋接與草稿輸出強化**：支援一鍵安裝 Premiere Pro CEP 面板並啟用 `PlayerDebugMode`、新增剪映／CapCut 原生草稿資料夾（`draft_content.json` 含同步字幕軌）、DaVinci Resolve Python 自動匯入腳本、多選片段批次送軌與 MCP `send_to_nle` 工具。
+- **字體瀏覽器非同步算圖與並排試字**：背景 `FontWorker`（LIFO 可見優先 + LRU 240 張紋理快取）、OpenType `name` 表與 `.ttc` 解析（中英家族名與 PostScript 名）、★ 收藏與最多 6 款 ⚖ 並排試字對照區。
+- **自動分類與標籤規則**：新增 7 種條件的 `AutoImportRule`（直式／橫式、短音效／長 BGM、來源網址、檔名、副檔名），內建一鍵創作者預設規則；監看資料夾新增創作者媒體白名單模式。
+- **音效雙色波形與區間拖曳出軌**：無封面音訊產生雙色 Peak/RMS 鏡像波形縮圖卡（內建 dBFS 與 BPM 節拍徽章）；預覽波形支援橫向拖曳框選 `[I..O]` 區間，新增背景 `🎧 剪出區間`（自動複製至剪貼簿）與 `📦 拖曳區間` 原生 OLE 拖曳膠囊。
+- **OBS 多音軌偵測與切換**：自動背景探測多音軌檔案並在時間軸顯示 `🔊 音軌 1/N` 下拉選單，切換後同步連動播放、Whisper 轉錄與音量曲線分析。
+- **ASS 動態樣式字幕與聊天室彈幕疊加**：新增 4 款燒入字幕樣式模板（經典白字黑邊、半透明黑底膠囊、綜藝亮黃粗邊、清爽青白字）與即時預覽、一鍵「匯出 ASS 樣式字幕…」、以及直播聊天室彈幕（`.live_chat.json`）右上角半透明框 ASS 疊加燒錄與獨立匯出。
+- **動態 WebP / APNG、`.cube` 3D LUT 與置頂參考小窗**：支援動態 WebP 與 APNG 多影格播放、純 Rust `.cube` 1D/3D LUT Before/After 調色對照卡、SVG 尺寸自動解析，以及最多 8 張的 `📌 置頂參考小窗`（支援滾輪縮放、拖曳平移與亮度調整）。
+- **萬級素材快取快照與增量搜尋索引**：新增可拋棄式 `items-cache.json`（以 `metadata.json` `(mtime_ns, len)` 驗證）與 `revision` 增量 `SearchIndex`。
+
+### 修正
+- 修復 Premiere CEP／JSX 多片段時間軸倒序插入、重入與 `no-project` 誤移檔問題，並統一 FCP7 XML `1000/1001` NTSC 精確幀率與 9:16 裁切。
+- 獨立 `Config::muted` 解耦靜音與音量滑桿並補齊存檔；統一 49+ 種危險副檔名黑名單與系統目錄防護。
+- 修復高更新率拖曳指令餓死畫面（BUG-03）、`Seek` 後 `Play`/`Rate` 競態（BUG-20）、時間軸懸停縮圖改為 rawvideo 直出並支援即時取消、`MfPlayer` 影格緩衝池回收，以及 Modal 對話框在 CJK 輸入法組字按 `Enter` 時失焦問題。
+- 補齊彩蛋文案五語國際化與統一 `FFmpeg` 大小寫。
+
 ## [0.5.0]
 
 ### 新增

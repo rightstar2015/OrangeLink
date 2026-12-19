@@ -184,6 +184,18 @@ fn registry() -> Vec<(Access, Value)> {
                   "action_id": { "type": "string" },
                   "ids": ids_schema()
               }, "required": ["extension_id", "action_id", "ids"] } })),
+        (Files, json!({ "name": "send_to_nle",
+              "description": "透過 NLE 兼容層將選取的媒體項目或指定片段傳送到剪輯軟體（premiere、resolve、after_effects、capcut、fcp7_xml）。至少提供 ids 或 clips 其中之一。",
+              "inputSchema": { "type": "object", "properties": {
+                  "target": { "type": "string", "enum": ["premiere", "resolve", "after_effects", "capcut", "fcp7_xml"], "description": "省略時使用設定中的目標剪輯軟體" },
+                  "mode": { "type": "string", "enum": ["playhead", "append", "bin"], "description": "時間軸放置方式，省略時依目前設定" },
+                  "sequence_name": { "type": "string", "description": "序列或剪映草稿名稱，省略時使用資源庫名稱" },
+                  "ids": ids_schema(),
+                  "clips": { "type": "array", "maxItems": 200, "items": { "type": "object", "properties": {
+                      "id": { "type": "string" },
+                      "clip_id": { "type": "string" }
+                  }, "required": ["id", "clip_id"] }, "description": "依序傳送的特定片段清單" }
+              } } })),
     ]
 }
 
@@ -1107,6 +1119,101 @@ impl App {
                 });
                 ToolOutput::text(format!("已批次更新 {count} 個項目"))
             }
+            "send_to_nle" => {
+                let Some(obj) = args.as_object() else {
+                    return ToolOutput::error("參數必須是 JSON 物件");
+                };
+                let target = match obj.get("target") {
+                    None => self.config.nle_target,
+                    Some(v) => match v.as_str().and_then(crate::nle::NleKind::from_slug) {
+                        Some(k) => k,
+                        None => return ToolOutput::error("target 必須是 premiere、resolve、after_effects、capcut 或 fcp7_xml"),
+                    },
+                };
+                let mode = match obj.get("mode") {
+                    None => self.config.nle_insert_mode,
+                    Some(v) => match v.as_str().and_then(crate::nle::InsertMode::from_slug) {
+                        Some(m) => m,
+                        None => return ToolOutput::error("mode 必須是 playhead、append 或 bin"),
+                    },
+                };
+                let seq_name = match obj.get("sequence_name") {
+                    None => lib.name().to_string(),
+                    Some(v) => match v.as_str().and_then(|s| clean_text(s, NAME_MAX)) {
+                        Some(s) => s,
+                        None => return ToolOutput::error("sequence_name 不能為空白且必須是字串"),
+                    },
+                };
+                let mut payloads = Vec::new();
+                if let Some(clips_val) = obj.get("clips") {
+                    let Some(arr) = clips_val.as_array() else {
+                        return ToolOutput::error("clips 必須是陣列");
+                    };
+                    if arr.len() > 200 {
+                        return ToolOutput::error("單次最多傳送 200 個片段");
+                    }
+                    for entry in arr {
+                        let Some(eobj) = entry.as_object() else {
+                            return ToolOutput::error("clips 的每一筆必須是物件 { id, clip_id }");
+                        };
+                        let Some(item_id) = eobj.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                            return ToolOutput::error("clips 缺少有效的 id");
+                        };
+                        let Some(clip_id) = eobj.get("clip_id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+                            return ToolOutput::error("clips 缺少有效的 clip_id");
+                        };
+                        let Some(it) = lib.items.get(item_id) else {
+                            return ToolOutput::error(format!("找不到項目 id：{item_id}"));
+                        };
+                        if !crate::premiere::is_exportable(lib, it) {
+                            return ToolOutput::error(format!("項目 {item_id} 無法匯出到剪輯軟體（非媒體、在垃圾桶或原始檔遺失）"));
+                        }
+                        let Some(clip) = it.clips.iter().find(|c| c.id == clip_id) else {
+                            return ToolOutput::error(format!("在項目 {item_id} 上找不到片段 {clip_id}"));
+                        };
+                        payloads.push(crate::nle::NleClipPayload::from_clip(lib, it, clip));
+                    }
+                }
+                if let Some(ids_val) = obj.get("ids") {
+                    let Some(arr) = ids_val.as_array() else {
+                        return ToolOutput::error("ids 必須是字串陣列");
+                    };
+                    if payloads.len() + arr.len() > 200 {
+                        return ToolOutput::error("單次最多傳送 200 個項目");
+                    }
+                    for v in arr {
+                        let Some(item_id) = v.as_str().filter(|s| !s.is_empty()) else {
+                            return ToolOutput::error("ids 含有非字串或空白的 id");
+                        };
+                        let Some(it) = lib.items.get(item_id) else {
+                            return ToolOutput::error(format!("找不到項目 id：{item_id}"));
+                        };
+                        if !crate::premiere::is_exportable(lib, it) {
+                            return ToolOutput::error(format!("項目 {item_id} 無法匯出到剪輯軟體（非媒體、在垃圾桶或原始檔遺失）"));
+                        }
+                        payloads.push(crate::nle::NleClipPayload::from_item(lib, it));
+                    }
+                }
+                if payloads.is_empty() {
+                    return ToolOutput::error("請在 ids 或 clips 至少提供一個有效項目或片段");
+                }
+                let req = crate::nle::NleRequest::new(target, mode, seq_name, payloads);
+                match crate::nle::send_request(&req) {
+                    Ok(res) => {
+                        let mut used: Vec<String> = req.clips.iter().map(|c| c.item_id.clone()).collect();
+                        used.sort();
+                        used.dedup();
+                        self.mark_used(&used);
+                        ToolOutput::json(json!({
+                            "target": res.target.slug(),
+                            "clip_count": res.clip_count,
+                            "bridge_job": res.bridge_job,
+                            "artifact": res.artifact,
+                        }))
+                    }
+                    Err(e) => ToolOutput::error(format!("傳送到剪輯軟體失敗：{e}")),
+                }
+            }
             _ => ToolOutput::error(format!("未知的工具：{name}")),
         }
     }
@@ -1259,6 +1366,39 @@ mod tests {
     }
 
     #[test]
+    fn send_to_nle_validates_targets_and_dispatches_clips() {
+        let root = std::env::temp_dir().join(format!("orangelink-mcp-nle-{}", crate::model::new_id()));
+        let mut lib = Library::create(&root).unwrap();
+        let media_path = root.join("stream.mp4");
+        std::fs::write(&media_path, b"mp4").unwrap();
+        let it: Item = serde_json::from_value(json!({
+            "id": "v1", "name": "Stream", "file_name": "stream.mp4", "ext": "mp4", "kind": "video",
+            "source": media_path, "size": 3, "width": 1920, "height": 1080, "duration": 30.0,
+            "added_at": 0, "modified_at": 0,
+            "clips": [{ "id": "c1", "name": "高光", "start": 2.0, "end": 8.0 }]
+        }))
+        .unwrap();
+        lib.insert_item(it);
+        let config = crate::config::Config { mcp_allow_write: true, mcp_allow_files: true, ..Default::default() };
+        let mut app = App::with_config(&eframe::egui::Context::default(), config);
+        app.lib = Some(lib);
+
+        assert!(app.mcp_call("send_to_nle", &json!({})).is_error, "empty request must error");
+        assert!(app.mcp_call("send_to_nle", &json!({ "target": "unknown", "ids": ["v1"] })).is_error, "bad target must error");
+        assert!(app.mcp_call("send_to_nle", &json!({ "clips": [{ "id": "v1", "clip_id": "missing" }] })).is_error);
+
+        let ok = app.mcp_call("send_to_nle", &json!({
+            "target": "capcut",
+            "mode": "append",
+            "sequence_name": "AI 精華",
+            "clips": [{ "id": "v1", "clip_id": "c1" }]
+        }));
+        assert!(!ok.is_error, "{:?}", ok.content);
+        assert_eq!(app.lib.as_ref().unwrap().items["v1"].use_count, 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn clips_and_frames_on_an_item_with_a_damaged_length_do_not_panic() {
         let root = std::env::temp_dir().join(format!("orangelink-mcp-len-{}", crate::model::new_id()));
         let mut lib = Library::create(&root).unwrap();
@@ -1340,7 +1480,7 @@ mod tests {
         assert_eq!(access_of("delete_clip"), Some(Access::Write));
         let mut files: Vec<&str> = names.iter().copied().filter(|n| access_of(n) == Some(Access::Files)).collect();
         files.sort_unstable();
-        assert_eq!(files, ["capture_frame", "export_clip", "find_highlight_candidates", "generate_subtitles", "import_files", "run_extension"]);
+        assert_eq!(files, ["capture_frame", "export_clip", "find_highlight_candidates", "generate_subtitles", "import_files", "run_extension", "send_to_nle"]);
         assert_eq!(access_of("no_such_tool"), None);
     }
 

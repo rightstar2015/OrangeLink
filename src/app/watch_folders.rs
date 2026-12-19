@@ -73,10 +73,16 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        // Only the paths and modes matter to the watcher, not the rules.
+        // Only the paths, modes, and whitelist flag matter to the watcher, not the folder/tag rules.
+        let whitelist = self.config.watch_media_whitelist;
         let key = |v: &[WatchFolder]| v.iter().map(|w| (w.path.clone(), w.link)).collect::<Vec<_>>();
-        if self.watch.watcher.as_ref().map(|w| key(&w.folders)) != Some(key(&want)) {
-            self.watch.watcher = (!want.is_empty()).then(|| crate::watch::Watcher::start(want.clone(), ctx.clone())).flatten();
+        let active_matches = self
+            .watch
+            .watcher
+            .as_ref()
+            .is_some_and(|w| w.whitelist_only == whitelist && key(&w.folders) == key(&want));
+        if !active_matches {
+            self.watch.watcher = (!want.is_empty()).then(|| crate::watch::Watcher::start(want.clone(), whitelist, ctx.clone())).flatten();
             self.watch.ready.clear();
         }
         if let Some(w) = &self.watch.watcher {
@@ -87,14 +93,19 @@ impl App {
         }
         if !self.watch.ready.is_empty() {
             // One watch folder's files at a time, with its rule.
-            let rule = |p: &PathBuf| want.iter().filter(|w| p.starts_with(&w.path)).max_by_key(|w| w.path.as_os_str().len()).cloned();
+            let rule = |p: &PathBuf| {
+                want.iter()
+                    .filter(|w| crate::watch::path_is_within(p, &w.path))
+                    .max_by_key(|w| w.path.as_os_str().len())
+                    .cloned()
+            };
             let first = rule(&self.watch.ready[0].0);
             let (batch, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.watch.ready).into_iter().partition(|(p, _)| rule(p).map(|w| w.path) == first.as_ref().map(|w| w.path.clone()));
             self.watch.ready = rest;
             let mut paths: Vec<PathBuf> = batch.into_iter().map(|(p, _)| p).collect();
             paths.dedup();
             let Some(w) = first else { return };
-            paths.retain(|p| crate::watch::is_safe_watch_file(p, &w.path));
+            paths.retain(|p| crate::watch::is_safe_watch_file_mode(p, &w.path, whitelist));
             if paths.is_empty() {
                 return;
             }
@@ -106,7 +117,7 @@ impl App {
             let mut safe_files = Vec::new();
             for entry in walkdir::WalkDir::new(&w.path).follow_links(false).into_iter().flatten() {
                 let p = entry.path();
-                if p.is_file() && crate::watch::is_safe_watch_file(p, &w.path) {
+                if p.is_file() && crate::watch::is_safe_watch_file_mode(p, &w.path, whitelist) {
                     safe_files.push(p.to_path_buf());
                 }
             }

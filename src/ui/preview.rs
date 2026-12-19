@@ -101,17 +101,70 @@ impl App {
         let wave_h = (area.height() * 0.45).clamp(60.0, 240.0);
         let wave = Rect::from_center_size(area.center() + vec2(0.0, 30.0), vec2(area.width(), wave_h));
         title(pos2(wave.left(), wave.top() - 44.0), Align2::LEFT_BOTTOM);
+        painter.rect_stroke(wave.expand(1.0), 6.0, Stroke::new(1.0_f32, tokens().separator));
         painter.image(tex, wave, UV, Color32::WHITE);
         if dur > 0.0 {
-            let x = wave.left() + ((pos / dur).clamp(0.0, 1.0) as f32) * wave.width();
-            painter.rect_filled(Rect::from_x_y_ranges(wave.left()..=x, wave.y_range()), 0.0, accent().gamma_multiply(0.18));
+            let mark_col = super::info();
+            let x_of = |t: f64| wave.left() + ((t / dur).clamp(0.0, 1.0) as f32) * wave.width();
+            let t_of = |px: f32| ((px - wave.left()) / wave.width().max(1.0)).clamp(0.0, 1.0) as f64 * dur;
+            if let (Some(a), Some(b)) = self.mark {
+                let (lo, hi) = (a.min(b), a.max(b));
+                let band = Rect::from_x_y_ranges(x_of(lo)..=x_of(hi).max(x_of(lo) + 2.0), wave.y_range());
+                painter.rect_filled(band, 0.0, mark_col.gamma_multiply(0.24));
+                painter.rect_stroke(band, 0.0, Stroke::new(1.5_f32, mark_col));
+                painter.text(
+                    pos2(band.center().x, wave.top() - 6.0),
+                    Align2::CENTER_BOTTOM,
+                    format!("{} – {} ({:.1}s)", fmt_precise(lo), fmt_precise(hi), (hi - lo).max(0.0)),
+                    FontId::monospace(12.0),
+                    mark_col,
+                );
+            }
+            for (m, label) in [(self.mark.0, "I"), (self.mark.1, "O")] {
+                if let Some(t) = m {
+                    let mx = x_of(t);
+                    painter.line_segment([pos2(mx, wave.top()), pos2(mx, wave.bottom())], Stroke::new(2.0_f32, mark_col));
+                    painter.text(pos2(mx + 4.0, wave.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(11.0), mark_col);
+                }
+            }
+            let x = x_of(pos);
+            painter.rect_filled(Rect::from_x_y_ranges(wave.left()..=x, wave.y_range()), 0.0, accent().gamma_multiply(0.16));
             painter.line_segment([pos2(x, wave.top()), pos2(x, wave.bottom())], Stroke::new(2.0_f32, Color32::WHITE));
-            if let Some(at) = resp.interact_pointer_pos().filter(|at| resp.clicked() && wave.contains(*at)) {
-                p.seek(((at.x - wave.left()) / wave.width()).clamp(0.0, 1.0) as f64 * dur);
+            if resp.drag_started() {
+                if let Some(at) = resp.interact_pointer_pos().filter(|at| wave.contains(*at)) {
+                    self.clip_ui.wave_drag_anchor = Some(t_of(at.x));
+                }
+            }
+            if resp.dragged() {
+                if let (Some(anchor), Some(at)) = (self.clip_ui.wave_drag_anchor, resp.interact_pointer_pos()) {
+                    let cur = t_of(at.x);
+                    if (cur - anchor).abs() >= 0.04 {
+                        self.mark = (Some(anchor.min(cur)), Some(anchor.max(cur)));
+                    }
+                }
+            }
+            if resp.drag_stopped() {
+                if let Some(anchor) = self.clip_ui.wave_drag_anchor.take() {
+                    if let Some((Some(a), Some(b))) = Some(self.mark).filter(|(a, b)| a.is_some() && b.is_some()) {
+                        let lo = a.min(b);
+                        if (lo - anchor).abs() < dur {
+                            p.seek(lo);
+                        }
+                    }
+                }
+            } else if let Some(at) = resp.interact_pointer_pos().filter(|at| resp.clicked() && wave.contains(*at)) {
+                p.seek(t_of(at.x));
             }
             if resp.hovered() && ui.rect_contains_pointer(wave) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+            painter.text(
+                pos2(wave.right(), wave.bottom() + 8.0),
+                Align2::RIGHT_TOP,
+                t!("點一下跳轉　·　在波形上橫向拖曳可直接框選入出點區間"),
+                FontId::proportional(12.0),
+                tokens().text_muted,
+            );
         }
     }
 
@@ -315,6 +368,14 @@ impl App {
                                 self.act(Action::Undo);
                             }
                         } else {
+                            if (kind == MediaKind::Image || ext == "cube")
+                                && ui
+                                    .button("📌")
+                                    .on_hover_text(t!("釘選為置頂參考小窗（隨時浮在其他軟體上方對照）"))
+                                    .clicked()
+                            {
+                                self.act(Action::PinReference(id.clone()));
+                            }
                             let slideshow_label = if self.slideshow.is_some() { t!("⏸ 停止播放") } else { t!("▶ 幻燈片") };
                             // Slideshow and zoom are for pictures: a font's or a
                             // document's system icon only shows them as noise.
@@ -534,18 +595,25 @@ impl App {
                 self.config.burn_outline,
             );
             let font = FontId::proportional(font_px);
-            let galley = painter.layout(text.clone(), font.clone(), Color32::WHITE, max_w);
+            let (text_col, outline_col, boxed, outline_scale) = match self.config.burn_preset {
+                crate::config::SubtitleStylePreset::ClassicOutline => (Color32::WHITE, Color32::BLACK, false, 1.0_f32),
+                crate::config::SubtitleStylePreset::BoxedPill => (Color32::WHITE, Color32::BLACK, true, 0.0_f32),
+                crate::config::SubtitleStylePreset::VarietyPop => (Color32::from_rgb(255, 235, 56), Color32::from_rgb(10, 10, 10), false, 1.45_f32),
+                crate::config::SubtitleStylePreset::CleanCyan => (Color32::from_rgb(216, 246, 255), Color32::from_rgb(14, 36, 56), false, 1.0_f32),
+            };
+            let galley = painter.layout(text.clone(), font.clone(), text_col, max_w);
             let at = pos2(target.center().x - galley.size().x / 2.0, bottom_y - galley.size().y);
-            if outline_px >= 0.5 {
-                let d = outline_px;
-                for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
-                    let g = painter.layout(text.clone(), font.clone(), Color32::BLACK, max_w);
-                    painter.galley(at + vec2(dx, dy), g, Color32::BLACK);
-                }
+            let eff_outline = outline_px * outline_scale;
+            if boxed || eff_outline < 0.5 {
+                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand2(vec2(10.0, 5.0)), 6.0, PILL_BG);
             } else {
-                painter.rect_filled(Rect::from_min_size(at, galley.size()).expand(6.0), 4.0, PILL_BG);
+                let d = eff_outline;
+                for (dx, dy) in [(-d, 0.0), (d, 0.0), (0.0, -d), (0.0, d), (-d, -d), (d, -d), (-d, d), (d, d)] {
+                    let g = painter.layout(text.clone(), font.clone(), outline_col, max_w);
+                    painter.galley(at + vec2(dx, dy), g, outline_col);
+                }
             }
-            painter.galley(at, galley, Color32::WHITE);
+            painter.galley(at, galley, text_col);
         }
         if let Some((text, at)) = &self.seek_flash {
             let age = (self.now - at) as f32;

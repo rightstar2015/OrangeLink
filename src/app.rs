@@ -1,5 +1,7 @@
 mod actions;
 mod clip_export;
+mod dialogs_apply;
+mod drag_drop;
 mod duplicates;
 mod extensions;
 mod ai_log;
@@ -7,6 +9,7 @@ mod file_jobs;
 pub use file_jobs::ImageExportFormat;
 mod filter;
 mod highlights;
+mod import_loop;
 mod integrity;
 pub use integrity::IntegrityFix;
 mod history;
@@ -37,7 +40,11 @@ use crate::{
     model::{Clip, Item, MediaKind, SavedFilter, WatchFolder},
 };
 use eframe::egui;
+#[cfg(test)]
+use dialogs_apply::{delete_message, originals_policy};
+use drag_drop::{key_down, show_in_explorer};
 use filter::{in_view, Criteria};
+use import_loop::{ImportRequest, ImportRun, LinkTo, WebSource};
 pub use state::{FullImage, InlineEdit, Reply, Service};
 pub use highlights::{candidates_ui, is_candidate};
 use std::{
@@ -189,6 +196,9 @@ impl SortKey {
 
 /// Drag-and-drop payload when dragging thumbnails onto folders or tags.
 pub struct DragIds(pub Vec<String>);
+
+/// Drag-and-drop payload when dragging an exported/sliced file out to an NLE or Explorer.
+pub struct DragFiles(pub Vec<PathBuf>);
 
 /// Drag-and-drop payload when dragging a folder in the sidebar.
 pub struct DragFolder(pub String);
@@ -369,10 +379,12 @@ pub enum Action {
     ExportPremiereXml,
     /// Export exactly these items (right-click menu).
     ExportPremiereXmlFor(Vec<String>),
-    /// Dispatch selected items (or one marked clip) through the NLE compatibility layer.
-    SendToNle { ids: Vec<String>, clip: Option<(String, String)> },
+    /// Dispatch selected items (or marked clips) through the NLE compatibility layer.
+    SendToNle { ids: Vec<String>, clips: Vec<(String, String)> },
     /// Generate & open the bundled Premiere Pro CEP bridge extension folder.
     InstallPremiereCep,
+    /// Install the bundled Premiere Pro CEP bridge directly into Adobe's CEP folder & enable PlayerDebugMode.
+    AutoInstallPremiereCep,
     /// Open the NLE bridge queue/outbox folder.
     OpenNleBridgeFolder,
     RegenerateThumbnails(Vec<String>),
@@ -446,7 +458,17 @@ pub enum Action {
     /// Write a clip to its own file with an export preset (and import it,
     /// when the preset says so). Item id, clip id, preset index.
     ExportClip(String, String, usize),
+    /// Fast sub-range slice of `[start..end]` to `captures/` + Windows file clipboard (`CF_HDROP`).
+    SliceRange { id: String, start: f64, end: f64 },
+    /// Re-copy an already-sliced sub-range file to the Windows file clipboard.
+    CopySlicedPath(PathBuf),
     PickSubtitle(String),
+    /// Export full styled `.ass` subtitles for an item using the active `BurnStyle` preset.
+    ExportAssSubtitles(String),
+    /// Export live-chat `.live_chat.json` as an ASS chat overlay (`.ass`).
+    ExportChatAss(String),
+    /// Pin an image (or `.cube` LUT) into an always-on-top floating reference viewport.
+    PinReference(String),
     NewField,
     RenameField(String),
     ConfirmDeleteField(String),
@@ -525,6 +547,10 @@ pub struct ClipUi {
     pub anchor: Option<String>,
     /// A clip's name being edited in the list.
     pub renaming: Option<InlineEdit>,
+    /// Start timestamp when dragging a sub-range directly across an audio waveform.
+    pub wave_drag_anchor: Option<f64>,
+    /// Most recently sliced `(item_id, start, end, file_path)` ready for clipboard paste or OLE drag-out.
+    pub last_slice: Option<(String, f64, f64, PathBuf)>,
 }
 
 /// The background searches behind "find similar" and "find exact duplicates".
@@ -846,7 +872,7 @@ pub struct App {
     pub focus_tag: bool,
     /// The preview's full-size image or GIF frames: idle, loading, ready or failed.
     pub full: FullImage<egui::TextureHandle>,
-    frame: u64,
+    pub(crate) frame: u64,
     pub now: f64,
 
     pub view: View,
@@ -1021,11 +1047,18 @@ pub struct App {
     pub timeline: Option<(String, crate::ui::TimeView)>,
     /// Pictures shown side by side, over the library.
     pub compare: Option<crate::ui::Compare>,
+    /// Always-on-top floating reference image viewports.
+    pub pins: Vec<crate::ui::PinnedImage>,
     /// "+5s" and the like, shown briefly over the video after a key jump.
     pub seek_flash: Option<(String, f64)>,
     /// Clips played from the list start over at their out point.
     pub clip_loop: bool,
     pub subs: Option<Subtitles>,
+    /// Selected audio stream index (`0:a:{n}`) for the item open in the viewer.
+    pub audio_track: usize,
+    /// Audio tracks discovered in the background for the item open in the viewer.
+    pub audio_tracks: Vec<crate::media::AudioTrackInfo>,
+    audio_tracks_rx: Option<(String, Receiver<Vec<crate::media::AudioTrackInfo>>)>,
     /// Chat and loudness curves of the item in the preview.
     pub signals: Option<highlights::Signals>,
     /// 整場處理.
@@ -1060,6 +1093,8 @@ pub struct App {
     title_bar_dark: Option<bool>,
     /// Cached sidebar & inspector counts, keyed by `lib.revision`.
     pub sidebar_cache: RefCell<(Option<u64>, crate::ui::SidebarStats)>,
+    /// Pre-lowercased text and field index, keyed by `lib.revision`.
+    search_index: RefCell<filter::SearchIndex>,
     /// What the selected items have in common, for the multi-selection inspector
     /// and action bar; rebuilt when the library, selection or shown order changes.
     multi_summary: Option<std::rc::Rc<MultiSummary>>,
@@ -1254,6 +1289,9 @@ impl App {
             seek_flash: None,
             clip_loop: false,
             subs: None,
+            audio_track: 0,
+            audio_tracks: Vec::new(),
+            audio_tracks_rx: None,
             signals: None,
             stream: highlights::StreamJobs::default(),
             ext: Default::default(),
@@ -1273,6 +1311,7 @@ impl App {
             ai_hint: 0,
             title_bar_dark: None,
             sidebar_cache: RefCell::new((None, crate::ui::SidebarStats::default())),
+            search_index: RefCell::new(filter::SearchIndex::default()),
             multi_summary: None,
             visible_gen: 0,
             justified_cache: None,
@@ -1281,6 +1320,7 @@ impl App {
             signal_plot_cache: crate::ui::SignalPlotCache::default(),
             timeline: None,
             compare: None,
+            pins: Vec::new(),
             text_cues_cache: None,
             crop_drag_before: None,
             chat_keywords_draft: None,
@@ -1397,15 +1437,6 @@ impl App {
             out.extend(rest);
         }
         out
-    }
-
-    pub fn import_running(&self) -> bool {
-        self.import.is_some()
-    }
-
-    /// The import running is a watch-folder scan (it reports only what arrived).
-    pub fn import_is_watch_scan(&self) -> bool {
-        self.import.as_ref().is_some_and(|r| r.silent)
     }
 
     /// Opens a library on a background thread (big libraries take a while);
@@ -1570,6 +1601,9 @@ impl App {
         self.text_cues_cache = None;
         self.signal_plot_cache.clear();
         self.scrub.clear();
+        self.audio_track = 0;
+        self.audio_tracks.clear();
+        self.audio_tracks_rx = None;
     }
 
     fn poll_library_loading(&mut self) {
@@ -1594,6 +1628,7 @@ impl App {
                 self.smart_counts = (u64::MAX, HashMap::new());
                 self.sidebar_cache.borrow_mut().0 = None;
                 self.format_cache.borrow_mut().0 = None;
+                *self.search_index.borrow_mut() = filter::SearchIndex::default();
                 self.clear_history();
                 self.watch.last_scan = f64::NEG_INFINITY;
                 self.watch.scan_queue.clear();
@@ -1602,6 +1637,7 @@ impl App {
                 self.thumbs.pending.clear();
                 self.thumbs.failed.clear();
                 self.full.clear();
+                self.pins.clear();
                 self.view = View::All;
                 self.selected.clear();
                 self.anchor = None;
@@ -1739,6 +1775,8 @@ impl App {
                 return;
             }
         }
+        let mut sidx = self.search_index.borrow_mut();
+        sidx.sync(lib);
         let live: Vec<&Item> = lib.items.values().filter(|i| !i.deleted).collect();
         let counts = lib
             .meta
@@ -1747,9 +1785,10 @@ impl App {
             .filter(|s| !s.group)
             .map(|s| {
                 let c = Criteria::for_library(&s.filter, lib);
-                (s.id.clone(), live.iter().filter(|it| c.matches(it)).count())
+                (s.id.clone(), live.iter().filter(|it| c.matches_with_index(it, sidx.get(&it.id))).count())
             })
             .collect();
+        drop(sidx);
         self.smart_counts = (rev, counts);
     }
 
@@ -1770,6 +1809,8 @@ impl App {
             v.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.last_used.cmp(&a.1.last_used)).then(a.1.id.cmp(&b.1.id)));
             return (v.into_iter().map(|(_, it)| it.id.clone()).collect(), Vec::new());
         }
+        let mut sidx = self.search_index.borrow_mut();
+        sidx.sync(lib);
         let toolbar = Criteria::new(&self.current_filter());
         let everywhere = self.searching_everywhere();
         let smart = match &self.view {
@@ -1778,7 +1819,7 @@ impl App {
         };
         if let (View::Ids { ids, groups, .. }, false) = (&self.view, everywhere) {
             // Keep the result order (most similar first / duplicates grouped).
-            let shown = |id: &String| lib.items.get(id).is_some_and(|it| !it.deleted && toolbar.matches(it));
+            let shown = |id: &String| lib.items.get(id).is_some_and(|it| !it.deleted && toolbar.matches_with_index(it, sidx.get(&it.id)));
             if groups.is_empty() {
                 return (ids.iter().filter(|id| shown(id)).cloned().collect(), Vec::new());
             }
@@ -1797,8 +1838,14 @@ impl App {
         let mut v: Vec<&Item> = lib
             .items
             .values()
-            .filter(|it| in_view(&self.view, everywhere, it) && toolbar.matches(it) && smart.as_ref().is_none_or(|s| s.matches(it)))
+            .filter(|it| {
+                let idx = sidx.get(&it.id);
+                in_view(&self.view, everywhere, it)
+                    && toolbar.matches_with_index(it, idx)
+                    && smart.as_ref().is_none_or(|s| s.matches_with_index(it, idx))
+            })
             .collect();
+        drop(sidx);
         // Tie-break on id: HashMap order is random, the grid must not reshuffle.
         match self.sort {
             SortKey::Added => v.sort_by(|a, b| a.added_at.cmp(&b.added_at).then(a.id.cmp(&b.id))),
@@ -1876,7 +1923,10 @@ impl App {
         }
         let Some(lib) = &self.lib else { return };
         let Some(it) = lib.items.get(id) else { return };
-        if !imaging::SUPPORTED_EXTS.contains(&it.ext.as_str()) && !crate::font_sample::FONT_EXTS.contains(&it.ext.as_str()) {
+        if !imaging::SUPPORTED_EXTS.contains(&it.ext.as_str())
+            && !crate::font_sample::FONT_EXTS.contains(&it.ext.as_str())
+            && it.ext != "cube"
+        {
             // Not decodable here; the viewer shows the thumbnail or an icon.
             // The previous item's textures are not needed any more.
             self.full.close();
@@ -1913,140 +1963,6 @@ impl App {
         let used = self.thumbs.tex.iter().map(|(id, t)| (id.clone(), t.last_used.get(), t.bytes)).collect();
         for id in lru_victims(used, self.frame, THUMB_BYTES) {
             self.thumbs.tex.remove(&id);
-        }
-    }
-
-    fn poll_import(&mut self) {
-        let Some(run) = &self.import else { return };
-        let mut events: Vec<ImportEvent> = Vec::new();
-        let mut lost = false;
-        loop {
-            match state::poll(&run.rx) {
-                Reply::Pending => break,
-                Reply::Done(ev) => events.push(ev),
-                Reply::Lost => {
-                    lost = true;
-                    break;
-                }
-            }
-        }
-        let mut finished = false;
-        for ev in events {
-            // Events are handled one by one (`self` is needed in between), so the
-            // run is looked up again for each.
-            let Some(run) = self.import.as_mut() else { break };
-            match ev {
-                ImportEvent::Imported(mut item) => {
-                    run.imported += 1;
-                    if !run.silent {
-                        run.new.push(item.id.clone());
-                    }
-                    let from = item.source.as_ref().or(item.origin.as_ref()).map(|p| importer::source_key(p));
-                    let web = from.as_ref().and_then(|k| self.links.web_sources.get(k));
-                    let id = web.is_some().then(|| item.id.clone());
-                    if let Some(web) = web {
-                        item.url = web.url.clone();
-                        item.folders.extend(web.folder.clone());
-                        if web.temp.is_some() {
-                            item.origin = None; // only a temp file, gone after the import
-                        }
-                    }
-                    let new_id = item.id.clone();
-                    let link = from.as_ref().and_then(|k| self.links.link_to.remove(k));
-                    if let Some(lib) = &mut self.lib {
-                        lib.insert_item(item);
-                        if let Some(id) = id {
-                            lib.touch(&id);
-                        }
-                        match link {
-                            Some(LinkTo::Item(other)) => {
-                                lib.link_items(&new_id, &other);
-                            }
-                            Some(LinkTo::Group(g)) => {
-                                let members = self.links.groups.entry(g).or_default();
-                                for m in members.iter() {
-                                    lib.link_items(&new_id, m);
-                                }
-                                members.push(new_id);
-                            }
-                            None => {}
-                        }
-                    }
-                }
-                ImportEvent::Duplicate(path) => {
-                    run.duplicates += 1;
-                    self.file_duplicate(&path);
-                }
-                ImportEvent::Failed(path, err) => {
-                    crate::log::error("import", format!("{}：{err}", path.display()));
-                    run.failed += 1;
-                    run.errors.push(format!("{}: {err}", path.display()));
-                }
-                ImportEvent::Progress { done, total } => run.progress = Some((done, total)),
-                ImportEvent::Finished => finished = true,
-            }
-        }
-        // The importer ended without Finished (a panic): end the import with what
-        // arrived, instead of blocking every later import.
-        if lost && !finished {
-            crate::log::error("import", state::LOST);
-            if let Some(run) = self.import.as_mut() {
-                run.failed += 1;
-                run.errors.push(crate::i18n::tr(state::LOST).to_string());
-            }
-            finished = true;
-        }
-        if finished {
-            let Some(run) = self.import.take() else { return };
-            self.links.groups.clear();
-            let (ok, dup, fail) = (run.imported, run.duplicates, run.failed);
-            if self.mcp.is_running() && self.config.ai_import_hint {
-                self.ai_hint += ok;
-            }
-            if run.silent {
-                if ok > 0 {
-                    self.toast(t!("監看資料夾：新增 {ok} 個項目", ok));
-                }
-            } else {
-                let cancelled = run.cancel.load(Ordering::Relaxed);
-                let mut msg = t!("{cancelled}：{ok} 個新項目", cancelled = if cancelled { t!("匯入已取消") } else { t!("匯入完成") }, ok);
-                if dup > 0 {
-                    msg += &t!("，略過 {dup} 個重複", dup);
-                }
-                if fail > 0 {
-                    msg += &t!("，{fail} 個失敗", fail);
-                    if let Some(first) = run.errors.first() {
-                        msg += &format!("\n{first}");
-                    }
-                }
-                if ok > 0 {
-                    let ids = run.new;
-                    self.toast_with(msg, t!("查看"), Action::SetView(View::Ids { label: t!("剛匯入的項目").into(), ids, groups: Vec::new(), source: IdsSource::Plain }));
-                } else {
-                    self.toast(msg);
-                }
-            }
-            if let Some(next) = self.import_queue.pop_front() {
-                let ctx = self.egui_ctx.clone();
-                self.start_import(&ctx, next.paths, next.link, next.folder, next.tags, next.silent);
-            }
-        }
-    }
-
-    /// A web file already in the library still goes into the folder the user picked.
-    fn file_duplicate(&mut self, path: &std::path::Path) {
-        let source = importer::path_key(path).and_then(|k| self.links.web_sources.get(&k));
-        let Some(folder) = source.and_then(|s| s.folder.clone()) else { return };
-        let Some(lib) = &self.lib else { return };
-        let Ok(hash) = crate::imaging::quick_hash(path) else { return };
-        let same = |it: &Item| !crate::imaging::is_partial_hash(&hash) || crate::imaging::same_contents(&lib.file_path(it), path).unwrap_or(false);
-        let found = lib.items.values().find(|it| !it.deleted && it.hash == hash && same(it)).map(|it| it.id.clone());
-        if let Some(id) = found {
-            self.edit_items(&[id], |it| {
-                if !it.folders.contains(&folder) {
-                    it.folders.push(folder.clone());
-                }
-            });
         }
     }
 
@@ -2180,17 +2096,7 @@ impl App {
         self.subs = is_media.then(|| Subtitles { id: id.to_string(), path, cues, search: String::new(), last_cue: None, focus: None, scroll_to_focus: false, matches: None, hit: 0, edit: Default::default() });
     }
 
-    pub fn apply_field_dialog(&mut self, rename: Option<String>, name: String) {
-        let Some(lib) = &mut self.lib else { return };
-        match rename {
-            Some(old) => lib.rename_field(&old, &name),
-            None => {
-                lib.add_field(&name);
-            }
-        }
-    }
-
-    fn process_actions(&mut self, ctx: &egui::Context) {
+    pub(crate) fn process_actions(&mut self, ctx: &egui::Context) {
         let actions = std::mem::take(&mut *self.acts.borrow_mut());
         for action in actions {
             self.apply(ctx, action);
@@ -2205,120 +2111,6 @@ impl App {
             .map(|it| lib.file_path(it))
             .filter(|p| p.is_file())
             .collect()
-    }
-
-    pub fn apply_tag_group_dialog(&mut self, rename: Option<String>, name: String, tag: Option<String>) {
-        let name = name.trim().to_string();
-        let Some(lib) = &mut self.lib else { return };
-        if name.is_empty() {
-            return;
-        }
-        match rename {
-            Some(id) => lib.rename_tag_group(&id, &name),
-            None => {
-                let id = lib.add_tag_group(&name);
-                if let Some(t) = tag {
-                    lib.set_tag_group(&t, Some(&id));
-                }
-            }
-        }
-    }
-
-    pub fn apply_smart_folder_dialog(&mut self, rename: Option<String>, name: String, parent: Option<String>, group: bool) {
-        let name = name.trim().to_string();
-        if name.is_empty() {
-            return;
-        }
-        let filter = if group { SavedFilter::default() } else { self.current_filter() };
-        let Some(lib) = &mut self.lib else { return };
-        match rename {
-            Some(id) => lib.rename_smart_folder(&id, &name),
-            None if group => {
-                lib.add_smart_folder(&name, filter, parent, true);
-            }
-            None => {
-                let id = lib.add_smart_folder(&name, filter, parent, false);
-                // Show the new smart folder with a clean toolbar.
-                self.search.clear();
-                self.clear_filters();
-                self.view = View::Smart(id);
-            }
-        }
-    }
-
-    /// Applies a rename pattern: `{name}` original name (after optional find/replace),
-    /// `{n}` running number, `{date}` YYYYMMDD, `{w}x{h}` dimensions, `{ext}` extension.
-    /// Returns `(id, old_name, new_name)` for each existing item.
-    pub fn batch_rename_preview(&self, ids: &[String], pattern: &str, start: usize, find: &str, replace: &str) -> Vec<(String, String, String)> {
-        let Some(lib) = &self.lib else { return Vec::new() };
-        let width = (start + ids.len()).to_string().len().max(2);
-        ids.iter()
-            .filter_map(|id| lib.items.get(id))
-            .enumerate()
-            .map(|(i, it)| {
-                let n = format!("{:0width$}", start + i);
-                let base = if find.is_empty() { it.name.clone() } else { it.name.replace(find, replace) };
-                let date = chrono::DateTime::from_timestamp(it.added_at, 0)
-                    .map(|dt| dt.format("%Y%m%d").to_string())
-                    .unwrap_or_default();
-                let dim = if it.width > 0 && it.height > 0 { format!("{}x{}", it.width, it.height) } else { String::new() };
-                let out = pattern
-                    .replace("{name}", &base)
-                    .replace("{n}", &n)
-                    .replace("{date}", &date)
-                    .replace("{w}x{h}", &dim)
-                    .replace("{ext}", &it.ext);
-                (it.id.clone(), it.name.clone(), out)
-            })
-            .collect()
-    }
-
-    pub fn apply_batch_rename(&mut self, ids: Vec<String>, pattern: String, start: usize, find: String, replace: String) {
-        let names = self.batch_rename_preview(&ids, &pattern, start, &find, &replace);
-        if names.is_empty() {
-            return;
-        }
-        let before: Vec<Item> = match &self.lib {
-            Some(lib) => names.iter().filter_map(|(id, _, _)| lib.items.get(id).cloned()).collect(),
-            None => return,
-        };
-        self.record_undo(before, false);
-        let Some(lib) = &mut self.lib else { return };
-        let mut count = 0;
-        for (id, _, new) in names {
-            if let Some(it) = lib.items.get_mut(&id) {
-                it.name = new;
-                lib.touch(&id);
-                count += 1;
-            }
-        }
-        self.toast_undo(t!("已重新命名 {count} 個項目", count));
-    }
-
-    fn delete_message(&self, ids: &[String]) -> String {
-        let linked = self
-            .lib
-            .as_ref()
-            .map(|l| ids.iter().filter(|id| l.items.get(*id).is_some_and(|i| i.source.is_some())).count())
-            .unwrap_or(0);
-        delete_message(ids.len(), linked, self.originals_policy())
-    }
-
-    pub fn originals_policy(&self) -> Originals {
-        originals_policy(&self.config)
-    }
-
-    /// Items `delete_forever` left because their metadata.json couldn't go.
-    fn report_kept_items(&mut self, kept: usize) {
-        if kept > 0 {
-            self.toast_error(t!("{kept} 個項目無法刪除（檔案可能正被其他程式使用），仍留在原處；關閉那個程式後再試一次", kept));
-        }
-    }
-
-    fn report_delete_failures(&mut self, failed: Vec<PathBuf>) {
-        if let Some(first) = failed.first() {
-            self.toast(t!("{n} 個原始檔案無法刪除（可能正被其他程式使用）：\n{path}", n = failed.len(), path = first.display()));
-        }
     }
 
     /// Active theme preset (hovered preview in Settings, or saved config).
@@ -2473,240 +2265,9 @@ impl App {
         self.thumbs.failed.clear();
     }
 
-    /// When thumbnails are dragged past the window edge, hand the files to the OS
-    /// drag-and-drop so they can be dropped into Premiere, Explorer, etc.
-    fn maybe_drag_out(&mut self, ctx: &egui::Context, frame: &eframe::Frame) {
-        if !self.config.drag_out {
-            return;
-        }
-        let Some(payload) = egui::DragAndDrop::payload::<DragIds>(ctx) else { return };
-        let screen = ctx.screen_rect().shrink(4.0);
-        let pos = ctx.input(|i| i.pointer.latest_pos());
-        if pos.is_some_and(|p| screen.contains(p)) || !left_button_down() {
-            return;
-        }
-        let Some(lib) = &self.lib else { return };
-        let items: Vec<&Item> = payload.0.iter().filter_map(|id| lib.items.get(id)).collect();
-        let paths: Vec<PathBuf> = items.iter().map(|it| lib.file_path(it)).filter(|p| p.is_file()).collect();
-        if paths.is_empty() {
-            return;
-        }
-        let thumb = items.first().map(|it| lib.thumb_path(&it.id)).filter(|p| p.is_file());
-        let image = match thumb {
-            Some(t) => drag::Image::File(t),
-            None => drag::Image::Raw(fallback_drag_image()),
-        };
-        egui::DragAndDrop::clear_payload(ctx);
-        self.dragged_out = paths.iter().cloned().collect();
-        let used: Vec<String> = payload.0.clone();
-        self.mark_used(&used);
-        self.drag_out_pos = pos.unwrap_or(screen.center());
-        if let Err(e) = drag::start_drag(frame, drag::DragItem::Files(paths), image, |_, _| {}, drag::Options::default()) {
-            self.toast(t!("無法拖曳到外部程式：{e}", e));
-        }
-        self.release_pointer = true;
-        ctx.request_repaint();
-    }
-
-    pub fn apply_confirmed(&mut self, c: Confirmed) {
-        match c {
-            Confirmed::SwitchLibrary(path) => {
-                if self.lib.as_ref().is_some_and(|l| l.has_unsaved()) {
-                    crate::log::error("save", "使用者選擇不儲存，直接切換資源庫");
-                }
-                return self.switch_library(path);
-            }
-            Confirmed::CreateLibrary(path, imports) => {
-                if let Err(e) = Library::create(&path) {
-                    return self.toast_error(t!("建立資源庫失敗：{e}", e = format!("{:#}", e)));
-                }
-                if !imports.is_empty() {
-                    self.pending_import = Some((path.clone(), imports));
-                }
-                return self.open_library(path);
-            }
-            Confirmed::AiImport { paths, link } => {
-                if self.import_running() {
-                    self.toast(t!("目前有匯入正在進行，請稍後再請 AI 匯入"));
-                } else {
-                    self.act(Action::StartImport { paths, link });
-                }
-                return;
-            }
-            Confirmed::UndoAi { first, last } => return self.undo_ai(first, last, true),
-            Confirmed::TrustExtension(dir, hash) => return self.trust_extension(dir, hash),
-            Confirmed::CloseUnsaved => {
-                crate::log::error("save", "使用者選擇不儲存，直接關閉");
-                self.force_close = true;
-                self.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                return;
-            }
-            _ => {}
-        }
-        let policy = self.originals_policy();
-        let Some(lib) = &mut self.lib else { return };
-        match c {
-            Confirmed::DeleteForever(ids) => {
-                let failed = lib.delete_forever(&ids, policy);
-                let kept = ids.iter().filter(|id| lib.items.contains_key(*id)).count();
-                for id in &ids {
-                    self.thumbs.tex.remove(id);
-                    self.selected.remove(id);
-                }
-                self.toast(t!("已永久刪除 {n} 個項目", n = ids.len() - kept));
-                self.report_delete_failures(failed);
-                self.report_kept_items(kept);
-            }
-            Confirmed::EmptyTrash => {
-                let ids: Vec<String> = lib.items.values().filter(|i| i.deleted).map(|i| i.id.clone()).collect();
-                let failed = lib.delete_forever(&ids, policy);
-                let kept = ids.iter().filter(|id| lib.items.contains_key(*id)).count();
-                self.report_delete_failures(failed);
-                for id in &ids {
-                    self.thumbs.tex.remove(id);
-                }
-                self.selected.clear();
-                self.toast(t!("已清空垃圾桶（{n} 個項目）", n = ids.len() - kept));
-                self.report_kept_items(kept);
-            }
-            Confirmed::DeleteFolder(id) => {
-                lib.delete_folder(&id);
-                if self.view == View::Folder(id) {
-                    self.view = View::All;
-                }
-            }
-            Confirmed::DeleteTag(tag) => {
-                lib.delete_tag(&tag);
-                self.tag_filter.retain(|t| *t != tag);
-            }
-            Confirmed::SwitchLibrary(_) | Confirmed::CloseUnsaved | Confirmed::AiImport { .. } | Confirmed::UndoAi { .. } | Confirmed::CreateLibrary(..) | Confirmed::TrustExtension(..) => {}
-            Confirmed::DeleteField(name) => {
-                lib.delete_field(&name);
-                self.toast(t!("已刪除欄位「{name}」", name));
-            }
-        }
-    }
-
-    pub fn apply_folder_dialog(&mut self, parent: Option<String>, rename: Option<String>, name: String) {
-        let name = name.trim();
-        let Some(lib) = &mut self.lib else { return };
-        if name.is_empty() {
-            return;
-        }
-        match rename {
-            Some(id) => lib.rename_folder(&id, name),
-            None => {
-                lib.add_folder(name, parent);
-            }
-        }
-    }
-
-    pub fn apply_tag_rename(&mut self, old: String, name: String) {
-        let name = name.trim().to_string();
-        let Some(lib) = &mut self.lib else { return };
-        if name.is_empty() || name == old {
-            return;
-        }
-        lib.rename_tag(&old, &name);
-        for t in &mut self.tag_filter {
-            if *t == old {
-                *t = name.clone();
-            }
-        }
-    }
-
     fn item_path(&self, id: &str) -> Option<PathBuf> {
         let lib = self.lib.as_ref()?;
         lib.items.get(id).map(|it| lib.file_path(it))
-    }
-
-    /// Asks how to export the selection as Premiere-importable XML.
-    fn export_premiere_xml(&mut self, ids: Vec<String>) {
-        let Some(lib) = &self.lib else { return };
-        if !ids.iter().any(|id| lib.items.get(id).is_some_and(|it| crate::premiere::is_exportable(lib, it))) {
-            self.toast(t!("沒有可匯出的項目：Premiere 只能使用圖片、影片和音訊（字幕、XML 等其他檔案會略過）"));
-            return;
-        }
-        self.premiere_dialog = Some(ids);
-    }
-
-    /// The options for 匯出 Premiere XML: sequences of the clips or not.
-    fn premiere_window(&mut self, ctx: &egui::Context) {
-        let Some(ids) = &self.premiere_dialog else { return };
-        let Some(lib) = &self.lib else { return };
-        let (clips, vertical, count) = (crate::premiere::clip_count(lib, ids, false), crate::premiere::clip_count(lib, ids, true), ids.len());
-        let mut cancel = false;
-        let mut open = true;
-        let mut go = false;
-        let c = &mut self.config;
-        egui::Window::new(t!("匯出 Premiere 用 XML")).open(&mut open).resizable(false).collapsible(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(t!("{count} 個項目會放進素材箱（依資源庫資料夾分組），片段是子剪輯。", count));
-            ui.add_space(4.0);
-            ui.add_enabled(clips > 0, egui::Checkbox::new(&mut c.premiere_sequence, t!("同時建立序列：{clips} 個片段依序排在時間軸上", clips)))
-                .on_hover_text(t!("每段開頭有 marker，名稱是片段名稱，註解是精華候選的原因"));
-            ui.add_enabled(vertical > 0, egui::Checkbox::new(&mut c.premiere_vertical, t!("另建 1080×1920 直式序列（{vertical} 個影片片段，套用 9:16 框的位置）", vertical)));
-            ui.add_enabled_ui(clips > 0 && (c.premiere_sequence || c.premiere_vertical), |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(t!("片段間隔"));
-                    ui.selectable_value(&mut c.premiere_gap, 0.0, t!("無"));
-                    ui.selectable_value(&mut c.premiere_gap, 1.0, t!("1 秒"));
-                });
-            });
-            if clips == 0 {
-                ui.label(egui::RichText::new(t!("選取的項目沒有片段，所以不能建立序列。")).small().weak());
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                go = ui.button(t!("匯出…")).clicked();
-                cancel = ui.button(t!("取消")).clicked();
-            });
-        });
-        if !open || cancel {
-            self.premiere_dialog = None;
-        }
-        if go {
-            if let Some(ids) = self.premiere_dialog.take() {
-                let c = &self.config;
-                let seq = crate::premiere::Sequences { sequence: c.premiere_sequence && clips > 0, gap: c.premiere_gap as f64, vertical: c.premiere_vertical && vertical > 0 };
-                self.write_premiere_xml(ids, seq);
-            }
-        }
-    }
-
-    fn write_premiere_xml(&mut self, ids: Vec<String>, seq: crate::premiere::Sequences) {
-        let Some(lib) = &self.lib else { return };
-        let usable = ids
-            .iter()
-            .filter(|id| lib.items.get(*id).is_some_and(|it| crate::premiere::is_exportable(lib, it)))
-            .count();
-        let skipped = ids.len() - usable;
-        if usable == 0 {
-            self.toast(t!("沒有可匯出的項目：Premiere 只能使用圖片、影片和音訊（字幕、XML 等其他檔案會略過）"));
-            return;
-        }
-        let Some(path) = rfd::FileDialog::new()
-            .set_title(t!("匯出 Premiere 用 XML"))
-            .add_filter("Final Cut Pro XML", &["xml"])
-            .set_file_name(format!("{}.xml", lib.name()))
-            .save_file()
-        else {
-            return;
-        };
-        let xml = crate::premiere::build_xml(lib, &ids, &lib.name(), seq);
-        self.mark_used(&ids);
-        match std::fs::write(&path, xml) {
-            Ok(_) => {
-                let mut msg = t!("已匯出 {usable} 個項目。在 Premiere 選「檔案 → 匯入」並選這個 XML", usable);
-                if seq.sequence || seq.vertical {
-                    msg += t!("；序列在專案面板的最下面");
-                }
-                if skipped > 0 {
-                    msg += &t!("\n略過 {skipped} 個 Premiere 無法使用的檔案（字幕、文件或遺失的檔案）", skipped);
-                }
-                self.toast_with(msg, t!("在檔案總管中顯示"), Action::RevealPath(path.clone()));
-            }
-            Err(e) => self.toast(t!("匯出失敗：{e}", e)),
-        }
     }
 }
 
@@ -2758,6 +2319,7 @@ impl eframe::App for App {
         self.poll_whisper();
         self.poll_subtitle_index();
         self.finish_viewer_open();
+        self.poll_audio_tracks();
         self.poll_pdf(ctx);
         self.poll_signals();
         self.poll_stream();
@@ -2853,6 +2415,7 @@ impl eframe::App for App {
         self.whisper_window(ctx);
         self.premiere_window(ctx);
         self.smart_edit_window(ctx);
+        self.show_pins(ctx);
         self.toasts_ui(ctx);
 
         self.process_actions(ctx);
@@ -2994,54 +2557,6 @@ impl App {
     }
 }
 
-/// An import under way. `App::import` is None when nothing is importing.
-///
-/// ```text
-///   None ──start_import──▶ Some(ImportRun) ──Imported / Duplicate / Failed / Progress──▶ (counts)
-///     ▲                         │ cancel: the importer stops early, still sends Finished
-///     └──── Finished: toast (查看 the new items), or switching library: dropped ────┘
-/// ```
-/// A queued import waiting for the active `ImportRun` to finish.
-struct ImportRequest {
-    paths: Vec<PathBuf>,
-    link: bool,
-    folder: Option<String>,
-    tags: Vec<String>,
-    silent: bool,
-}
-
-struct ImportRun {
-    rx: Receiver<ImportEvent>,
-    cancel: Arc<AtomicBool>,
-    /// A watch-folder scan: reports only when something new arrived, and its
-    /// progress shows only once the importer reports some.
-    silent: bool,
-    /// (done, total); total 0 while the files are still being counted.
-    progress: Option<(usize, usize)>,
-    imported: usize,
-    duplicates: usize,
-    failed: usize,
-    errors: Vec<String>,
-    /// Items added, for the finished toast's 查看 (not kept for watch scans).
-    new: Vec<String>,
-}
-
-/// Where an imported file came from on the web.
-/// What a file about to be imported gets related to.
-enum LinkTo {
-    Item(String),
-    /// Every other file imported with the same group (one download).
-    Group(String),
-}
-
-struct WebSource {
-    url: String,
-    /// Library folder chosen in the browser menu.
-    folder: Option<String>,
-    /// The received copy in the inbox, removed once imported.
-    temp: Option<PathBuf>,
-}
-
 impl Drop for App {
     fn drop(&mut self) {
         self.stop_programs(std::time::Duration::from_secs(3));
@@ -3057,52 +2572,6 @@ impl Drop for App {
     }
 }
 
-fn show_in_explorer(path: &std::path::Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = crate::process::visible("explorer")
-            .raw_arg(format!("/select,\"{}\"", path.display()))
-            .spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(dir) = path.parent() {
-            let _ = open::that_detached(dir);
-        }
-    }
-}
-
-/// Physical key/button state, bypassing egui (which swallows some shortcuts).
-#[cfg(windows)]
-fn key_down(vkey: i32) -> bool {
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetAsyncKeyState(vkey: i32) -> i16;
-    }
-    // SAFETY: takes an integer by value and returns one; no memory is shared.
-    unsafe { GetAsyncKeyState(vkey) as u16 & 0x8000 != 0 }
-}
-
-#[cfg(not(windows))]
-fn key_down(_vkey: i32) -> bool {
-    false
-}
-
-/// Whether the left mouse button is physically held. OLE drag-and-drop treats a
-/// released button as "drop here", so never start one without it.
-fn left_button_down() -> bool {
-    key_down(0x01)
-}
-
-/// Drag image for items without a thumbnail.
-fn fallback_drag_image() -> Vec<u8> {
-    let img = image::RgbaImage::from_pixel(96, 96, image::Rgba([255, 140, 50, 200]));
-    let mut out = std::io::Cursor::new(Vec::new());
-    let _ = img.write_to(&mut out, image::ImageFormat::Png);
-    out.into_inner()
-}
-
 /// Says in the log which FFmpeg is used, and when the one set by hand isn't usable.
 fn log_ffmpeg_choice(wanted: Option<&std::path::Path>, found: Option<&std::path::Path>) {
     match (wanted, found) {
@@ -3111,29 +2580,6 @@ fn log_ffmpeg_choice(wanted: Option<&std::path::Path>, found: Option<&std::path:
         (None, None) => crate::log::info("ffmpeg", "找不到 FFmpeg，影片縮圖與播放無法使用"),
         (_, Some(f)) => crate::log::info("ffmpeg", format!("使用 {}", f.display())),
     }
-}
-
-/// What deleting a linked item for good does to its original, by the settings.
-fn originals_policy(config: &Config) -> Originals {
-    match (config.delete_linked_originals, config.originals_to_recycle_bin) {
-        (false, _) => Originals::Keep,
-        (true, true) => Originals::RecycleBin,
-        (true, false) => Originals::Erase,
-    }
-}
-
-/// The question before deleting `count` items for good, `linked` of them kept
-/// in place: it says what happens to those originals.
-fn delete_message(count: usize, linked: usize, policy: Originals) -> String {
-    let mut msg = t!("永久刪除 {count} 個項目？此動作無法復原。", count);
-    if linked > 0 {
-        msg += &match policy {
-            Originals::Keep => t!("\n\n其中 {linked} 個是「保留在原位置」的檔案：只會從資源庫移除，硬碟上的原始檔案會保留。", linked),
-            Originals::RecycleBin => t!("\n\n⚠ 其中 {linked} 個是「保留在原位置」的檔案：原始檔案會被移到 Windows 資源回收筒。", linked),
-            Originals::Erase => t!("\n\n⚠ 其中 {linked} 個是「保留在原位置」的檔案：原始檔案會從硬碟上直接刪除，無法還原！", linked),
-        };
-    }
-    msg
 }
 
 /// Width and left edge in pixels of a full-height 9:16 crop centred at `centre` (0..1 of
@@ -3406,6 +2852,65 @@ mod tests {
         it.deleted = true;
         assert!(!in_view(&other, true, &it));
         assert!(in_view(&View::Trash, false, &it));
+    }
+
+    #[test]
+    fn switching_libraries_discards_background_results_from_the_previous_library() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_config(&ctx, Config::default());
+        let base = std::env::temp_dir().join(format!("orangelink-switch-iso-{}", crate::model::new_id()));
+        let (lib_a, lib_b) = (base.join("libA"), base.join("libB"));
+        let a = Library::create(&lib_a).unwrap();
+        drop(Library::create(&lib_b).unwrap());
+        app.lib = Some(a);
+
+        // Simulate an in-flight import and an in-flight duplicate search started for Library A.
+        let (imp_tx, imp_rx) = std::sync::mpsc::channel();
+        let imp_cancel = Arc::new(AtomicBool::new(false));
+        app.import = Some(ImportRun {
+            rx: imp_rx,
+            cancel: imp_cancel.clone(),
+            silent: false,
+            progress: Some((0, 1)),
+            imported: 0,
+            duplicates: 0,
+            failed: 0,
+            errors: Vec::new(),
+            new: Vec::new(),
+        });
+        let (dup_tx, dup_rx) = std::sync::mpsc::channel();
+        let dup_cancel = app.new_dup_search();
+        app.dupes.exact_rx = Some(dup_rx);
+
+        // Switch to Library B (confirming cancellation of Library A's jobs).
+        app.apply_confirmed(Confirmed::SwitchLibrary(lib_b.clone()));
+        assert!(imp_cancel.load(Ordering::Relaxed), "Library A's import must be cancelled");
+        assert!(dup_cancel.load(Ordering::Relaxed), "Library A's duplicate search must be cancelled");
+
+        // Late results arriving from Library A's threads must NOT land in Library B.
+        let late_item: Item = serde_json::from_value(serde_json::json!({
+            "id": "from_a", "name": "late", "file_name": "late.png", "ext": "png", "kind": "image",
+            "size": 1, "width": 10, "height": 10, "added_at": 0, "modified_at": 0
+        }))
+        .unwrap();
+        let _ = imp_tx.send(ImportEvent::Imported(late_item));
+        let _ = imp_tx.send(ImportEvent::Finished);
+        let _ = dup_tx.send(vec![vec!["from_a".into(), "from_a2".into()]]);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.lib_loading.is_some() && std::time::Instant::now() < deadline {
+            app.poll_library_loading();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.poll_import();
+        app.poll_exact_duplicates();
+
+        let opened_b = app.lib.as_ref().expect("Library B opened");
+        assert_eq!(opened_b.root, lib_b);
+        assert!(!opened_b.items.contains_key("from_a"), "Library A's late import must never enter Library B");
+        assert!(!matches!(app.view, View::Ids { .. }), "Library A's duplicate results must not overwrite Library B's view");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     /// `cargo test --release large_library_timing -- --ignored --nocapture`

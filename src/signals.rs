@@ -81,11 +81,18 @@ pub fn chat_file_for(original: &Path) -> Option<PathBuf> {
 
 /// Loudest momentary loudness (LUFS) of each second, from FFmpeg's `ebur128` filter. `progress`
 /// gets the seconds analysed so far; returning false stops it.
-pub fn loudness(ffmpeg_dir: &Path, input: &Path, mut progress: impl FnMut(f64) -> bool) -> Result<Vec<f32>, String> {
+pub fn loudness(ffmpeg_dir: &Path, input: &Path, progress: impl FnMut(f64) -> bool) -> Result<Vec<f32>, String> {
+    loudness_track(ffmpeg_dir, input, 0, progress)
+}
+
+/// Like `loudness`, selecting a specific audio stream (`0:a:{audio_track}`) for multi-track files.
+pub fn loudness_track(ffmpeg_dir: &Path, input: &Path, audio_track: usize, mut progress: impl FnMut(f64) -> bool) -> Result<Vec<f32>, String> {
     let mut cmd = crate::process::hidden(ffmpeg_dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" }));
+    cmd.args(["-hide_banner", "-nostats", "-nostdin", "-i"]).arg(input);
+    if audio_track > 0 {
+        cmd.args(["-map", &format!("0:a:{audio_track}")]);
+    }
     let mut child = cmd
-        .args(["-hide_banner", "-nostats", "-nostdin", "-i"])
-        .arg(input)
         .args(["-vn", "-af", "ebur128=metadata=1,ametadata=print:key=lavfi.r128.M", "-f", "null", "-"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())

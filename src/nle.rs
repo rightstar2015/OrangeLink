@@ -1,20 +1,26 @@
 //! Extensible NLE (Non-Linear Editor) compatibility layer.
 //!
 //! Provides a unified `NleAdapter` abstraction so OrangeLink can send assets
-//! and marked subclips directly to editing timelines. Premiere Pro is the first
-//! full adapter (via a local inbox bridge + bundled CEP/ExtendScript panel),
-//! while DaVinci Resolve, After Effects, CapCut, and Generic FCP7 XML plug into
-//! the same request/adapter pipeline.
+//! and marked subclips directly to editing timelines. Premiere Pro is supported
+//! via a local inbox bridge + bundled CEP/ExtendScript panel (with one-click
+//! CEP installation), CapCut / JianYing via native draft directory generation
+//! (`draft_content.json` + `draft_meta_info.json`), DaVinci Resolve via NTSC-exact
+//! FCP7 XML + Python `DaVinciResolveScript`, and After Effects via ExtendScript.
 
 use crate::{
     library::Library,
     model::{Clip, Item, MediaKind},
+    premiere::{esc as escape_xml, exact_fps, motion_dims, path_url, rate, rate_xml},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::{
     fmt::Write as _,
     path::{Path, PathBuf},
 };
+
+/// Maximum historical artifact files/folders retained in `outbox/` and `processed/`.
+const BRIDGE_HISTORY_KEEP: usize = 60;
 
 /// Supported NLE targets for the compatibility layer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +61,17 @@ impl NleKind {
             NleKind::GenericXml => "fcp7_xml",
         }
     }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "premiere" | "premiere_pro" | "ppro" => Some(NleKind::PremierePro),
+            "resolve" | "davinci" | "davinci_resolve" => Some(NleKind::DavinciResolve),
+            "after_effects" | "ae" => Some(NleKind::AfterEffects),
+            "capcut" | "jianying" => Some(NleKind::CapCut),
+            "fcp7_xml" | "xml" | "generic_xml" => Some(NleKind::GenericXml),
+            _ => None,
+        }
+    }
 }
 
 /// How an NLE adapter should place incoming clips.
@@ -79,6 +96,15 @@ impl InsertMode {
             InsertMode::ImportToBin => t!("僅匯入到素材箱（Bin）"),
         }
     }
+
+    pub fn from_slug(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "playhead" | "at_playhead" => Some(InsertMode::AtPlayhead),
+            "append" | "append_to_timeline" => Some(InsertMode::AppendToTimeline),
+            "bin" | "import_to_bin" => Some(InsertMode::ImportToBin),
+            _ => None,
+        }
+    }
 }
 
 /// Capabilities advertised by an `NleAdapter`.
@@ -96,15 +122,29 @@ pub struct NleClipPayload {
     pub name: String,
     pub path: String,
     pub kind: String,
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
     pub fps: Option<f64>,
     pub duration: Option<f64>,
     pub in_sec: Option<f64>,
     pub out_sec: Option<f64>,
     pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crop_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitle_path: Option<String>,
 }
 
 impl NleClipPayload {
     pub fn from_item(lib: &Library, it: &Item) -> Self {
+        let subtitle_path = matches!(it.kind, MediaKind::Video | MediaKind::Audio)
+            .then(|| lib.find_subtitle(&it.id))
+            .flatten()
+            .map(|p| clean_path_str(&p));
         Self {
             item_id: it.id.clone(),
             name: it.name.clone(),
@@ -116,11 +156,16 @@ impl NleClipPayload {
                 MediaKind::Other => "other",
             }
             .to_string(),
+            width: it.width,
+            height: it.height,
             fps: it.fps,
             duration: it.duration,
             in_sec: None,
             out_sec: None,
             label: None,
+            crop_x: None,
+            note: None,
+            subtitle_path,
         }
     }
 
@@ -129,7 +174,19 @@ impl NleClipPayload {
         payload.in_sec = Some(clip.start);
         payload.out_sec = Some(clip.end);
         payload.label = Some(clip.name.clone());
+        payload.crop_x = clip.crop_x;
+        payload.note = clip.note.clone();
         payload
+    }
+
+    /// Effective clip duration in seconds on the timeline.
+    pub fn effective_duration(&self) -> f64 {
+        match (self.in_sec, self.out_sec) {
+            (Some(i), Some(o)) if o > i => o - i,
+            (Some(i), None) => (self.duration.unwrap_or(i + 5.0) - i).max(0.1),
+            (None, Some(o)) if o > 0.0 => o,
+            _ => self.duration.filter(|d| d.is_finite() && *d > 0.0).unwrap_or(5.0),
+        }
     }
 }
 
@@ -166,7 +223,7 @@ pub struct DispatchResult {
     pub clip_count: usize,
     /// Path to the queued bridge JSON command (when applicable).
     pub bridge_job: Option<PathBuf>,
-    /// Path to an auxiliary artifact (e.g. `.jsx` or `.xml`) generated alongside.
+    /// Path to an auxiliary artifact (e.g. `.jsx`, `.xml`, or CapCut draft directory).
     pub artifact: Option<PathBuf>,
 }
 
@@ -189,10 +246,25 @@ pub fn adapter_for(kind: NleKind) -> Box<dyn NleAdapter> {
 }
 
 fn app_data_dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join("orangelink-test-appdata");
+    }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
         .join("OrangeLink")
+}
+
+fn adobe_cep_extensions_dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join("orangelink-test-adobe-cep");
+    }
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("Adobe")
+        .join("CEP")
+        .join("extensions")
 }
 
 /// Root directory for NLE bridge queues: `%APPDATA%\OrangeLink\nle-bridge`.
@@ -206,7 +278,36 @@ pub fn send_request(req: &NleRequest) -> Result<DispatchResult, String> {
         return Err(t!("沒有可傳送到剪輯軟體的素材").to_string());
     }
     let dir = bridge_dir();
-    adapter_for(req.target).dispatch(req, &dir)
+    let res = adapter_for(req.target).dispatch(req, &dir)?;
+    prune_old_bridge_files(&dir, BRIDGE_HISTORY_KEEP);
+    Ok(res)
+}
+
+/// Removes the oldest files/folders in `outbox/` and `processed/` once they exceed `keep`.
+pub fn prune_old_bridge_files(bridge_dir: &Path, keep: usize) {
+    for sub in ["outbox", "processed"] {
+        let dir = bridge_dir.join(sub);
+        let Ok(read) = std::fs::read_dir(&dir) else { continue };
+        let mut entries: Vec<(std::time::SystemTime, PathBuf)> = read
+            .flatten()
+            .map(|e| {
+                let t = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                (t, e.path())
+            })
+            .collect();
+        if entries.len() <= keep {
+            continue;
+        }
+        entries.sort_by_key(|(t, _)| *t);
+        let drop_n = entries.len() - keep;
+        for (_, p) in entries.into_iter().take(drop_n) {
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
 }
 
 fn clean_path_str(path: &Path) -> String {
@@ -255,110 +356,450 @@ fn escape_js_string(s: &str) -> String {
     out
 }
 
-fn escape_xml(s: &str) -> String {
-    s.chars()
-        .filter(|c| !matches!(c, '\0'..='\x08' | '\x0B' | '\x0C' | '\x0E'..='\x1F' | '\u{FFFE}' | '\u{FFFF}'))
-        .collect::<String>()
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+fn safe_folder_slug(s: &str) -> String {
+    let cleaned: String = s
+        .chars()
+        .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '_' } else { c })
+        .take(40)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.');
+    if trimmed.is_empty() { "OrangeLink".to_string() } else { trimmed.to_string() }
 }
 
-fn path_to_file_url(raw: &str) -> String {
-    let s = raw.replace('\\', "/");
-    let (mut out, rest) = match s.strip_prefix("//") {
-        Some(unc) => {
-            let (host, rest) = unc.split_once('/').unwrap_or((unc, ""));
-            (format!("file://{host}/"), rest.to_string())
-        }
-        None => ("file://localhost/".to_string(), s.trim_start_matches('/').to_string()),
-    };
-    for b in rest.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
-            out.push(b as char);
-        } else if b == b':' {
-            out.push_str("%3a");
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
-
-/// Generates a lightweight FCP7 xmeml sequence for `req` (compatible with Premiere Pro,
-/// DaVinci Resolve, and Final Cut Pro).
+/// Generates an NTSC-accurate FCP7 xmeml sequence for `req` (compatible with
+/// Premiere Pro, DaVinci Resolve, and Final Cut Pro), sharing `premiere.rs`
+/// frame-rate math, audio tracks, markers, and optional 9:16 crop motion.
 pub fn build_fcp7_xml(req: &NleRequest) -> String {
-    let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"4\">\n<sequence id=\"orangelink-seq\">\n",
-    );
-    let _ = writeln!(out, "  <name>{}</name>", escape_xml(&req.sequence_name));
-    out.push_str("  <rate><timebase>30</timebase><ntsc>FALSE</ntsc></rate>\n  <media>\n    <video>\n      <track>\n");
-    let mut cursor: u64 = 0;
-    for (idx, clip) in req.clips.iter().enumerate() {
-        let fps = clip.fps.unwrap_or(30.0).max(1.0);
-        let tb = fps.round().max(1.0) as u32;
-        let total = ((clip.duration.unwrap_or(5.0) * fps).round() as u64).max(1);
-        let in_f = clip.in_sec.map(|s| (s * fps).round() as u64).unwrap_or(0);
-        let out_f = clip.out_sec.map(|s| (s * fps).round() as u64).unwrap_or(total).max(in_f + 1);
-        let len = out_f - in_f;
-        let title = clip.label.as_deref().unwrap_or(&clip.name);
-        let url = path_to_file_url(&clip.path);
-        let _ = writeln!(
-            out,
-            "        <clipitem id=\"clip-{idx}\"><name>{}</name><rate><timebase>{tb}</timebase><ntsc>FALSE</ntsc></rate>\
-             <start>{cursor}</start><end>{}</end><in>{in_f}</in><out>{out_f}</out>\
-             <file id=\"file-{idx}\"><name>{}</name><pathurl>{}</pathurl></file></clipitem>",
-            escape_xml(title),
-            cursor + len,
-            escape_xml(&clip.name),
-            escape_xml(&url),
-        );
-        cursor += len;
-    }
-    out.push_str("      </track>\n    </video>\n  </media>\n</sequence>\n</xmeml>\n");
-    out
-}
+    let first_fps = req.clips.first().and_then(|c| c.fps);
+    let (seq_tb, seq_ntsc) = rate(first_fps);
+    let seq_r = rate_xml(seq_tb, seq_ntsc);
+    let seq_fps = exact_fps(seq_tb, seq_ntsc);
+    let frames = |secs: f64| (secs.max(0.0) * seq_fps).round() as u64;
 
-/// Generates an ExtendScript snippet for Premiere Pro that imports and inserts `req.clips`.
-pub fn build_premiere_jsx(req: &NleRequest) -> String {
-    let mut out = String::from("// Auto-generated by OrangeLink NLE Bridge (Premiere Pro)\n(function () {\n  if (!app || !app.project) return;\n  var bin = app.project.rootItem.createBin(\"OrangeLink\");\n  var seq = app.project.activeSequence;\n  var paths = [\n");
-    for clip in &req.clips {
-        let _ = writeln!(out, "    \"{}\",", escape_js_string(&clip.path));
-    }
-    let mode = match req.mode {
-        InsertMode::AtPlayhead => "playhead",
-        InsertMode::AppendToTimeline => "append",
-        InsertMode::ImportToBin => "bin",
+    let any_video = req.clips.iter().any(|c| c.kind != "audio");
+    let vertical = any_video
+        && req
+            .clips
+            .iter()
+            .filter(|c| c.kind == "video")
+            .all(|c| c.crop_x.is_some() || (c.height > c.width && c.width > 0));
+    let (seq_w, seq_h) = if vertical {
+        (1080u32, 1920u32)
+    } else {
+        req.clips
+            .iter()
+            .find(|c| c.width > 0 && c.height > 0)
+            .map(|c| (c.width, c.height))
+            .unwrap_or((1920, 1080))
     };
+
+    let mut video = String::new();
+    let mut audio = String::new();
+    let mut markers = String::new();
+    let mut declared_files: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut cursor: u64 = 0;
+
+    let audio_chars = "<audio><samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>\
+                       <channelcount>2</channelcount></audio>";
+
+    for (idx, clip) in req.clips.iter().enumerate() {
+        let dur_sec = clip.duration.filter(|d| d.is_finite() && *d > 0.0).unwrap_or_else(|| clip.out_sec.unwrap_or(5.0).max(5.0));
+        let total = if clip.kind == "image" { 5 * seq_tb as u64 } else { frames(dur_sec).max(1) };
+        let in_f = clip.in_sec.map(frames).unwrap_or(0).min(total.saturating_sub(1));
+        let out_f = clip.out_sec.map(frames).unwrap_or(total).min(total).max(in_f + 1);
+        let len = out_f - in_f;
+        let (start, end) = (cursor, cursor + len);
+        let title = escape_xml(clip.label.as_deref().unwrap_or(&clip.name));
+        let is_audio = clip.kind == "audio";
+        let has_audio = clip.kind == "video" || is_audio;
+
+        let next_file_idx = declared_files.len() + 1;
+        let (file_idx, first_ref) = match declared_files.get(clip.path.as_str()) {
+            Some(&existing) => (existing, false),
+            None => {
+                declared_files.insert(clip.path.as_str(), next_file_idx);
+                (next_file_idx, true)
+            }
+        };
+
+        let file_tag = if first_ref {
+            let url = path_url(Path::new(&clip.path));
+            let (w, h) = (clip.width.max(seq_w), clip.height.max(seq_h));
+            let file_media = if is_audio {
+                audio_chars.to_string()
+            } else {
+                format!(
+                    "<video><samplecharacteristics>{seq_r}<width>{w}</width><height>{h}</height><anamorphic>FALSE</anamorphic>\
+                     <pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance></samplecharacteristics></video>{}",
+                    if has_audio { audio_chars } else { "" }
+                )
+            };
+            format!(
+                "<file id=\"file-{file_idx}\"><name>{}</name><pathurl>{}</pathurl>{seq_r}<duration>{total}</duration>\
+                 <timecode>{seq_r}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>\
+                 <media>{file_media}</media></file>",
+                escape_xml(&clip.name),
+                escape_xml(&url),
+            )
+        } else {
+            format!("<file id=\"file-{file_idx}\"/>")
+        };
+
+        let mut audio_used_first_ref = false;
+        if !is_audio {
+            let fx = match (vertical, clip.kind == "video", clip.crop_x) {
+                (true, true, Some(cx)) if clip.width > clip.height => motion_dims(clip.width, clip.height, cx),
+                _ => String::new(),
+            };
+            let _ = writeln!(
+                video,
+                "        <clipitem id=\"clip-v{idx}\"><name>{title}</name><duration>{total}</duration>{seq_r}\
+                 <start>{start}</start><end>{end}</end><in>{in_f}</in><out>{out_f}</out>{file_tag}{fx}</clipitem>"
+            );
+        } else {
+            audio_used_first_ref = first_ref;
+        }
+
+        if has_audio {
+            let a_file = if audio_used_first_ref { file_tag } else { format!("<file id=\"file-{file_idx}\"/>") };
+            let _ = writeln!(
+                audio,
+                "        <clipitem id=\"clip-a{idx}\"><name>{title}</name><duration>{total}</duration>{seq_r}\
+                 <start>{start}</start><end>{end}</end><in>{in_f}</in><out>{out_f}</out>{a_file}\
+                 <sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>"
+            );
+        }
+
+        if clip.label.is_some() || clip.note.is_some() {
+            let comment = clip.note.as_deref().map(escape_xml).unwrap_or_default();
+            let _ = writeln!(markers, "  <marker><name>{title}</name><comment>{comment}</comment><in>{start}</in><out>-1</out></marker>");
+        }
+        cursor = end;
+    }
+
+    let mut out = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE xmeml>\n<xmeml version=\"4\">\n");
     let _ = writeln!(
         out,
-        "  ];\n  app.project.importFiles(paths, true, bin, false);\n  if (\"{mode}\" === \"bin\" || !seq) return;\n  var vTrack = seq.videoTracks[0];\n  var pos = (\"{mode}\" === \"playhead\") ? seq.getPlayerPosition() : seq.end;\n  for (var i = 0; i < bin.children.numItems; i++) {{\n    var item = bin.children[i];\n    vTrack.insertClip(item, pos);\n  }}\n}})();\n"
+        "<sequence id=\"orangelink-seq\">\n  <name>{}</name>\n  <duration>{cursor}</duration>\n  {seq_r}\n  \
+         <timecode>{seq_r}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>\n  \
+         <media>\n    <video>\n      <format><samplecharacteristics>{seq_r}<width>{seq_w}</width><height>{seq_h}</height>\
+         <anamorphic>FALSE</anamorphic><pixelaspectratio>square</pixelaspectratio><fielddominance>none</fielddominance>\
+         </samplecharacteristics></format>\n      <track>\n{video}      </track>\n    </video>\n    \
+         <audio>\n      <track>\n{audio}      </track>\n    </audio>\n  </media>\n{markers}</sequence>\n</xmeml>",
+        escape_xml(&req.sequence_name)
     );
     out
 }
 
-/// Generates an ExtendScript snippet for After Effects that imports footage and adds layers.
+/// Shared ExtendScript helper functions for Premiere Pro (used by both the CEP
+/// bridge panel and standalone `.jsx` scripts so chronological `cursor` advancement,
+/// deduplicated bin lookup, and subclip in/out handling stay identical).
+const PREMIERE_JSX_HELPERS: &str = r#"function OrangeLink_FindOrCreateBin(name) {
+  var root = app.project.rootItem;
+  for (var i = 0; i < root.children.numItems; i++) {
+    var child = root.children[i];
+    if (child.type === ProjectItemType.BIN && child.name === name) {
+      return child;
+    }
+  }
+  return root.createBin(name);
+}
+
+function OrangeLink_ProcessPayload(req) {
+  if (!app || !app.project) return "no-project";
+  if (!req || !req.clips || !req.clips.length) return "empty";
+  var bin = OrangeLink_FindOrCreateBin("OrangeLink");
+  var seq = app.project.activeSequence;
+  var uniquePaths = [];
+  var seen = {};
+  for (var i = 0; i < req.clips.length; i++) {
+    var key = String(req.clips[i].path || "").toLowerCase();
+    if (key && !seen[key]) {
+      seen[key] = true;
+      uniquePaths.push(req.clips[i].path);
+    }
+  }
+  if (uniquePaths.length > 0) {
+    app.project.importFiles(uniquePaths, true, bin, false);
+  }
+  if (req.mode === "ImportToBin" || !seq) {
+    return "imported:" + uniquePaths.length;
+  }
+  var vTrack = seq.videoTracks[0];
+  var aTrack = seq.audioTracks[0];
+  var cursor = (req.mode === "AtPlayhead")
+    ? seq.getPlayerPosition().seconds
+    : Number(seq.end) / 254016000000.0;
+  var inserted = 0;
+  for (var j = 0; j < req.clips.length; j++) {
+    var c = req.clips[j];
+    var wantPath = String(c.path || "").toLowerCase();
+    var targetItem = null;
+    for (var k = bin.children.numItems - 1; k >= 0; k--) {
+      var candidate = bin.children[k];
+      if (candidate.getMediaPath && String(candidate.getMediaPath()).toLowerCase() === wantPath) {
+        targetItem = candidate;
+        break;
+      }
+    }
+    if (!targetItem) continue;
+    var hasIn = (c.in_sec !== null && c.in_sec !== undefined);
+    var hasOut = (c.out_sec !== null && c.out_sec !== undefined);
+    var itemToInsert = targetItem;
+    if ((hasIn || hasOut) && targetItem.createSubClip) {
+      var subIn = hasIn ? Number(c.in_sec) : 0.0;
+      var subOut = hasOut ? Number(c.out_sec) : (c.duration ? Number(c.duration) : subIn + 5.0);
+      if (subOut > subIn) {
+        var subName = (c.label ? (c.name + " - " + c.label) : (c.name + " [" + subIn.toFixed(1) + "s]"));
+        try {
+          var sub = targetItem.createSubClip(subName, subIn, subOut, 0, 1, 1);
+          if (sub) itemToInsert = sub;
+        } catch (_e) {}
+      }
+    }
+    if (itemToInsert === targetItem) {
+      if (hasIn) targetItem.setInPoint(Number(c.in_sec), 4);
+      if (hasOut) targetItem.setOutPoint(Number(c.out_sec), 4);
+    }
+    var dur = (hasIn && hasOut && Number(c.out_sec) > Number(c.in_sec))
+      ? (Number(c.out_sec) - Number(c.in_sec))
+      : (c.duration && Number(c.duration) > 0 ? Number(c.duration) : 5.0);
+    if (c.kind === "audio" && aTrack) {
+      aTrack.insertClip(itemToInsert, cursor);
+    } else if (vTrack) {
+      vTrack.insertClip(itemToInsert, cursor);
+    }
+    cursor += Math.max(0.04, dur);
+    inserted++;
+  }
+  return "inserted:" + inserted;
+}
+"#;
+
+/// Generates a standalone ExtendScript snippet for Premiere Pro that imports and
+/// inserts `req.clips` in forward chronological order.
+pub fn build_premiere_jsx(req: &NleRequest) -> String {
+    let json = serde_json::to_string(req).unwrap_or_else(|_| "{}".into());
+    format!(
+        "// Auto-generated by OrangeLink NLE Bridge (Premiere Pro)\n(function () {{\n{PREMIERE_JSX_HELPERS}\n  var payload = JSON.parse(\"{}\");\n  return OrangeLink_ProcessPayload(payload);\n}})();\n",
+        escape_js_string(&json)
+    )
+}
+
+/// Generates an ExtendScript snippet for After Effects that imports footage and adds layers,
+/// sequencing layer start times in `AppendToTimeline` mode.
 pub fn build_after_effects_jsx(req: &NleRequest) -> String {
-    let mut out = String::from("// Auto-generated by OrangeLink NLE Bridge (After Effects)\n(function () {\n  if (!app || !app.project) return;\n  app.beginUndoGroup(\"OrangeLink Import\");\n  var comp = app.project.activeItem;\n");
+    let mut out = String::from(
+        "// Auto-generated by OrangeLink NLE Bridge (After Effects)\n(function () {\n  if (!app || !app.project) return;\n  app.beginUndoGroup(\"OrangeLink Import\");\n  var comp = app.project.activeItem;\n  var cursor = (comp && comp instanceof CompItem) ? comp.time : 0.0;\n",
+    );
+    if req.mode == InsertMode::AppendToTimeline {
+        out.push_str("  cursor = 0.0;\n  if (comp && comp instanceof CompItem) {\n    for (var li = 1; li <= comp.numLayers; li++) {\n      if (comp.layer(li).outPoint > cursor) cursor = comp.layer(li).outPoint;\n    }\n  }\n");
+    }
     for clip in &req.clips {
         let escaped = escape_js_string(&clip.path);
         let _ = writeln!(out, "  var f = new ImportOptions(new File(\"{escaped}\"));");
         let _ = writeln!(out, "  var footage = app.project.importFile(f);");
         if req.mode != InsertMode::ImportToBin {
             out.push_str("  if (comp && comp instanceof CompItem) {\n    var layer = comp.layers.add(footage);\n");
-            if let Some(i) = clip.in_sec {
-                let _ = writeln!(out, "    layer.inPoint = {i:.3};");
+            let in_pt = clip.in_sec.unwrap_or(0.0).max(0.0);
+            let dur = clip.effective_duration().max(0.04);
+            let _ = writeln!(out, "    layer.startTime = cursor - {in_pt:.3};");
+            if clip.in_sec.is_some() || req.mode == InsertMode::AppendToTimeline {
+                let _ = writeln!(out, "    layer.inPoint = cursor;");
             }
-            if let Some(o) = clip.out_sec {
-                let _ = writeln!(out, "    layer.outPoint = {o:.3};");
+            if clip.out_sec.is_some() || req.mode == InsertMode::AppendToTimeline {
+                let _ = writeln!(out, "    layer.outPoint = cursor + {dur:.3};");
+            }
+            if req.mode == InsertMode::AppendToTimeline {
+                let _ = writeln!(out, "    cursor += {dur:.3};");
             }
             out.push_str("  }\n");
         }
     }
     out.push_str("  app.endUndoGroup();\n})();\n");
     out
+}
+
+/// Generates a DaVinci Resolve Python (`DaVinciResolveScript`) companion script
+/// that imports the generated FCP7 XML timeline directly into the open Resolve project.
+pub fn build_davinci_resolve_py(xml_path: &Path, seq_name: &str) -> String {
+    let xml_escaped = escape_js_string(&clean_path_str(xml_path));
+    let seq_escaped = escape_js_string(seq_name);
+    format!(
+        "#!/usr/bin/env python3\n\
+         # Auto-generated by OrangeLink NLE Bridge (DaVinci Resolve)\n\
+         import os, sys\n\
+         api = os.environ.get('RESOLVE_SCRIPT_API', r'C:\\ProgramData\\Blackmagic Design\\DaVinci Resolve\\Support\\Developer\\Scripting')\n\
+         mod = os.path.join(api, 'Modules')\n\
+         if os.path.isdir(mod) and mod not in sys.path:\n\
+         \x20   sys.path.append(mod)\n\
+         import DaVinciResolveScript as dvr\n\
+         resolve = dvr.scriptapp('Resolve')\n\
+         if not resolve:\n\
+         \x20   raise SystemExit('DaVinci Resolve is not running or external scripting is disabled.')\n\
+         project = resolve.GetProjectManager().GetCurrentProject()\n\
+         if not project:\n\
+         \x20   raise SystemExit('No active project in DaVinci Resolve.')\n\
+         pool = project.GetMediaPool()\n\
+         pool.ImportTimelineFromFile(\"{xml_escaped}\", {{\"timelineName\": \"{seq_escaped}\"}})\n\
+         print('Imported OrangeLink timeline:', \"{seq_escaped}\")\n"
+    )
+}
+
+/// Builds a native CapCut / JianYing (`剪映`) draft directory containing
+/// `draft_content.json` and `draft_meta_info.json` with microsecond source/target
+/// timeranges, 9:16 vertical auto-canvas, and synchronized SRT subtitle text segments.
+pub fn write_capcut_draft(req: &NleRequest, draft_dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(draft_dir).map_err(|e| e.to_string())?;
+    let to_us = |sec: f64| (sec.max(0.0) * 1_000_000.0).round() as i64;
+
+    let any_video = req.clips.iter().any(|c| c.kind != "audio");
+    let vertical = any_video
+        && req
+            .clips
+            .iter()
+            .filter(|c| c.kind == "video")
+            .all(|c| c.crop_x.is_some() || (c.height > c.width && c.width > 0));
+    let (canvas_w, canvas_h) = if vertical { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
+
+    let mut mat_videos = Vec::new();
+    let mut mat_audios = Vec::new();
+    let mut mat_texts = Vec::new();
+    let mut seg_videos = Vec::new();
+    let mut seg_audios = Vec::new();
+    let mut seg_texts = Vec::new();
+
+    let mut cursor_us: i64 = 0;
+    for clip in &req.clips {
+        let dur_sec = clip.effective_duration().max(0.05);
+        let in_us = to_us(clip.in_sec.unwrap_or(0.0));
+        let dur_us = to_us(dur_sec).max(40_000);
+        let total_us = to_us(clip.duration.unwrap_or(dur_sec)).max(in_us + dur_us);
+        let mat_id = crate::model::new_id().to_uppercase();
+        let seg_id = crate::model::new_id().to_uppercase();
+
+        if clip.kind == "audio" {
+            mat_audios.push(json!({
+                "id": mat_id,
+                "type": "extract_music",
+                "name": clip.label.as_deref().unwrap_or(&clip.name),
+                "path": clip.path,
+                "duration": total_us,
+            }));
+            seg_audios.push(json!({
+                "id": seg_id,
+                "material_id": mat_id,
+                "source_timerange": { "start": in_us, "duration": dur_us },
+                "target_timerange": { "start": cursor_us, "duration": dur_us },
+                "speed": 1.0,
+                "volume": 1.0,
+            }));
+        } else {
+            let mat_type = if clip.kind == "image" { "photo" } else { "video" };
+            let (w, h) = (clip.width.max(canvas_w), clip.height.max(canvas_h));
+            mat_videos.push(json!({
+                "id": mat_id,
+                "type": mat_type,
+                "material_name": clip.label.as_deref().unwrap_or(&clip.name),
+                "path": clip.path,
+                "width": w,
+                "height": h,
+                "duration": total_us,
+            }));
+            seg_videos.push(json!({
+                "id": seg_id,
+                "material_id": mat_id,
+                "source_timerange": { "start": if clip.kind == "image" { 0 } else { in_us }, "duration": dur_us },
+                "target_timerange": { "start": cursor_us, "duration": dur_us },
+                "speed": 1.0,
+                "volume": 1.0,
+            }));
+        }
+
+        // Convert overlapping subtitle cues into synchronized CapCut text track segments.
+        if let Some(sub_path) = clip.subtitle_path.as_deref() {
+            let clip_start = clip.in_sec.unwrap_or(0.0);
+            let clip_end = clip_start + dur_sec;
+            let cues = crate::media::read_text(Path::new(sub_path), 2 << 20)
+                .map(|t| crate::media::parse_cues(&t))
+                .unwrap_or_default();
+            for cue in cues {
+                let s = cue.start.max(clip_start);
+                let e = cue.end.min(clip_end);
+                if e - s < 0.05 || cue.text.trim().is_empty() {
+                    continue;
+                }
+                let text_id = crate::model::new_id().to_uppercase();
+                let tseg_id = crate::model::new_id().to_uppercase();
+                let rel_start_us = cursor_us + to_us(s - clip_start);
+                let cue_dur_us = to_us(e - s).max(40_000);
+                let content_json = json!({
+                    "text": cue.text.trim(),
+                    "styles": [{ "range": [0, cue.text.trim().chars().count()], "size": 8.0 }]
+                })
+                .to_string();
+                mat_texts.push(json!({
+                    "id": text_id,
+                    "type": "subtitle",
+                    "content": content_json,
+                }));
+                seg_texts.push(json!({
+                    "id": tseg_id,
+                    "material_id": text_id,
+                    "target_timerange": { "start": rel_start_us, "duration": cue_dur_us },
+                }));
+            }
+        }
+
+        cursor_us += dur_us;
+    }
+
+    let mut tracks = Vec::new();
+    if !seg_videos.is_empty() {
+        tracks.push(json!({ "id": crate::model::new_id().to_uppercase(), "type": "video", "attribute": 0, "flag": 0, "segments": seg_videos }));
+    }
+    if !seg_audios.is_empty() {
+        tracks.push(json!({ "id": crate::model::new_id().to_uppercase(), "type": "audio", "attribute": 0, "flag": 0, "segments": seg_audios }));
+    }
+    if !seg_texts.is_empty() {
+        tracks.push(json!({ "id": crate::model::new_id().to_uppercase(), "type": "text", "attribute": 0, "flag": 0, "segments": seg_texts }));
+    }
+
+    let fps = req.clips.first().and_then(|c| c.fps).unwrap_or(30.0).clamp(1.0, 120.0);
+    let draft_content = json!({
+        "id": req.id.to_uppercase(),
+        "name": req.sequence_name,
+        "duration": cursor_us,
+        "fps": fps,
+        "canvas_config": {
+            "width": canvas_w,
+            "height": canvas_h,
+            "ratio": if vertical { "9:16" } else { "16:9" },
+        },
+        "materials": {
+            "videos": mat_videos,
+            "audios": mat_audios,
+            "texts": mat_texts,
+        },
+        "tracks": tracks,
+    });
+
+    let now_us = req.created_at_ms.saturating_mul(1000);
+    let draft_meta = json!({
+        "draft_id": req.id.to_uppercase(),
+        "draft_name": req.sequence_name,
+        "draft_fold_path": clean_path_str(draft_dir),
+        "draft_root_path": draft_dir.parent().map(clean_path_str).unwrap_or_default(),
+        "tm_draft_create": now_us,
+        "tm_draft_modified": now_us,
+        "tm_duration": cursor_us,
+    });
+
+    let content_bytes = serde_json::to_vec_pretty(&draft_content).map_err(|e| e.to_string())?;
+    let meta_bytes = serde_json::to_vec_pretty(&draft_meta).map_err(|e| e.to_string())?;
+    write_atomic(&draft_dir.join("draft_content.json"), &content_bytes)?;
+    write_atomic(&draft_dir.join("draft_meta_info.json"), &meta_bytes)?;
+    Ok(draft_dir.to_path_buf())
 }
 
 struct PremiereProAdapter;
@@ -383,12 +824,14 @@ impl NleAdapter for DavinciResolveAdapter {
         NleKind::DavinciResolve
     }
     fn capabilities(&self) -> NleCapabilities {
-        NleCapabilities { direct_timeline_bridge: false, subclip_in_out: true, xml_sequence: true }
+        NleCapabilities { direct_timeline_bridge: true, subclip_in_out: true, xml_sequence: true }
     }
     fn dispatch(&self, req: &NleRequest, bridge_dir: &Path) -> Result<DispatchResult, String> {
         let bridge_job = queue_inbox_json(req, bridge_dir)?;
         let xml_path = bridge_dir.join("outbox").join(format!("resolve-{}.xml", req.id));
         write_atomic(&xml_path, build_fcp7_xml(req).as_bytes())?;
+        let py_path = bridge_dir.join("outbox").join(format!("resolve-{}.py", req.id));
+        write_atomic(&py_path, build_davinci_resolve_py(&xml_path, &req.sequence_name).as_bytes())?;
         Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(xml_path) })
     }
 }
@@ -415,11 +858,15 @@ impl NleAdapter for CapCutAdapter {
         NleKind::CapCut
     }
     fn capabilities(&self) -> NleCapabilities {
-        NleCapabilities { direct_timeline_bridge: false, subclip_in_out: true, xml_sequence: false }
+        NleCapabilities { direct_timeline_bridge: true, subclip_in_out: true, xml_sequence: false }
     }
     fn dispatch(&self, req: &NleRequest, bridge_dir: &Path) -> Result<DispatchResult, String> {
         let bridge_job = queue_inbox_json(req, bridge_dir)?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: None })
+        let short_id: String = req.id.chars().take(8).collect();
+        let folder_name = format!("CapCut_{}_{}", safe_folder_slug(&req.sequence_name), short_id);
+        let draft_dir = bridge_dir.join("outbox").join(folder_name);
+        write_capcut_draft(req, &draft_dir)?;
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(draft_dir) })
     }
 }
 
@@ -439,17 +886,34 @@ impl NleAdapter for GenericXmlAdapter {
 }
 
 /// Writes the bundled Premiere Pro CEP extension (`com.orangelink.nlebridge`)
-/// into `%APPDATA%\OrangeLink\premiere-cep\com.orangelink.nlebridge\` so users
-/// can install it into Adobe's CEP extensions folder with one copy.
+/// into `%APPDATA%\OrangeLink\premiere-cep\com.orangelink.nlebridge\`.
 pub fn write_premiere_cep_extension() -> Result<PathBuf, String> {
     write_premiere_cep_extension_into(&app_data_dir().join("premiere-cep").join("com.orangelink.nlebridge"))
 }
 
+/// One-click installation: writes `com.orangelink.nlebridge` directly into
+/// `%APPDATA%\Adobe\CEP\extensions\com.orangelink.nlebridge` and enables
+/// `PlayerDebugMode = "1"` under `HKCU\Software\Adobe\CSXS.9..12` on Windows.
+pub fn install_premiere_cep_to_adobe() -> Result<PathBuf, String> {
+    let dest = adobe_cep_extensions_dir().join("com.orangelink.nlebridge");
+    write_premiere_cep_extension_into(&dest)?;
+    #[cfg(windows)]
+    if !cfg!(test) {
+        for ver in ["9", "10", "11", "12"] {
+            let key = format!(r"HKCU\Software\Adobe\CSXS.{ver}");
+            let _ = crate::process::hidden("reg")
+                .args(["add", &key, "/v", "PlayerDebugMode", "/t", "REG_SZ", "/d", "1", "/f"])
+                .status();
+        }
+    }
+    Ok(dest)
+}
+
 pub fn write_premiere_cep_extension_into(root: &Path) -> Result<PathBuf, String> {
     let manifest = r#"<?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.orangelink.nlebridge" ExtensionBundleVersion="1.0.0" ExtensionBundleName="OrangeLink NLE Bridge">
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.orangelink.nlebridge" ExtensionBundleVersion="1.1.0" ExtensionBundleName="OrangeLink NLE Bridge">
   <ExtensionList>
-    <Extension Id="com.orangelink.nlebridge.panel" Version="1.0.0" />
+    <Extension Id="com.orangelink.nlebridge.panel" Version="1.1.0" />
   </ExtensionList>
   <ExecutionEnvironment>
     <HostList>
@@ -519,39 +983,77 @@ pub fn write_premiere_cep_extension_into(root: &Path) -> Result<PathBuf, String>
   var doneDir = path.join(bridgeRoot, "processed");
   var logEl = document.getElementById("log");
   var statusEl = document.getElementById("status");
+  var busy = false;
 
   function log(msg) {
     var line = document.createElement("div");
     line.textContent = "[" + new Date().toLocaleTimeString() + "] " + msg;
     logEl.appendChild(line);
+    while (logEl.childNodes.length > 120) {
+      logEl.removeChild(logEl.firstChild);
+    }
     logEl.scrollTop = logEl.scrollHeight;
   }
 
   function evalExtendScript(script, cb) {
     if (window.__adobe_cep__ && window.__adobe_cep__.evalScript) {
       window.__adobe_cep__.evalScript(script, cb || function () {});
+    } else if (cb) {
+      cb("no-cep");
     }
   }
 
+  function processNext(files, idx) {
+    if (idx >= files.length) {
+      busy = false;
+      return;
+    }
+    var file = files[idx];
+    var full = path.join(inboxDir, file);
+    if (!fs.existsSync(full)) {
+      processNext(files, idx + 1);
+      return;
+    }
+    var raw = "";
+    try {
+      raw = fs.readFileSync(full, "utf8");
+    } catch (err) {
+      log("Read error: " + err.message);
+      processNext(files, idx + 1);
+      return;
+    }
+    var escaped = JSON.stringify(raw);
+    evalExtendScript("OrangeLink_ProcessRequest(" + escaped + ")", function (res) {
+      if (res === "no-project") {
+        statusEl.textContent = "Waiting for an open Premiere Pro project…";
+        busy = false;
+        return;
+      }
+      try {
+        fs.mkdirSync(doneDir, { recursive: true });
+        fs.renameSync(full, path.join(doneDir, file));
+      } catch (moveErr) {
+        log("Archive warning: " + moveErr.message);
+      }
+      log(file + " -> " + (res || "ok"));
+      statusEl.textContent = "Last import: " + file + " (" + (res || "ok") + ")";
+      processNext(files, idx + 1);
+    });
+  }
+
   function poll() {
+    if (busy) return;
     try {
       if (!fs.existsSync(inboxDir)) return;
       var files = fs.readdirSync(inboxDir).filter(function (f) {
         return f.indexOf("premiere-") === 0 && f.slice(-5) === ".json";
       });
+      if (!files.length) return;
       files.sort();
-      files.forEach(function (file) {
-        var full = path.join(inboxDir, file);
-        var raw = fs.readFileSync(full, "utf8");
-        var escaped = JSON.stringify(raw);
-        evalExtendScript("OrangeLink_ProcessRequest(" + escaped + ")", function (res) {
-          log(file + " -> " + (res || "ok"));
-          statusEl.textContent = "Last import: " + file;
-        });
-        fs.mkdirSync(doneDir, { recursive: true });
-        fs.renameSync(full, path.join(doneDir, file));
-      });
+      busy = true;
+      processNext(files, 0);
     } catch (err) {
+      busy = false;
       log("Error: " + err.message);
     }
   }
@@ -561,71 +1063,17 @@ pub fn write_premiere_cep_extension_into(root: &Path) -> Result<PathBuf, String>
 })();
 "#;
 
-    let jsx = r#"/* OrangeLink ExtendScript helper for Premiere Pro */
-function OrangeLink_FindOrCreateBin(name) {
-  var root = app.project.rootItem;
-  for (var i = 0; i < root.children.numItems; i++) {
-    var child = root.children[i];
-    if (child.type === ProjectItemType.BIN && child.name === name) {
-      return child;
-    }
-  }
-  return root.createBin(name);
-}
-
-function OrangeLink_ProcessRequest(jsonText) {
-  if (!app || !app.project) return "no-project";
-  var req = JSON.parse(jsonText);
-  if (!req || !req.clips || !req.clips.length) return "empty";
-  var bin = OrangeLink_FindOrCreateBin("OrangeLink");
-  var seq = app.project.activeSequence;
-  var paths = [];
-  for (var i = 0; i < req.clips.length; i++) {
-    paths.push(req.clips[i].path);
-  }
-  app.project.importFiles(paths, true, bin, false);
-  if (req.mode === "ImportToBin" || !seq) {
-    return "imported:" + paths.length;
-  }
-  var vTrack = seq.videoTracks[0];
-  var aTrack = seq.audioTracks[0];
-  var cursor = (req.mode === "AtPlayhead") ? seq.getPlayerPosition().seconds : Number(seq.end) / 254016000000.0;
-  var inserted = 0;
-  for (var j = 0; j < req.clips.length; j++) {
-    var c = req.clips[j];
-    var targetItem = null;
-    for (var k = bin.children.numItems - 1; k >= 0; k--) {
-      var candidate = bin.children[k];
-      if (candidate.getMediaPath && candidate.getMediaPath().toLowerCase() === c.path.toLowerCase()) {
-        targetItem = candidate;
-        break;
-      }
-    }
-    if (!targetItem) continue;
-    if (c.in_sec !== null && c.in_sec !== undefined) {
-      targetItem.setInPoint(c.in_sec, 4);
-    }
-    if (c.out_sec !== null && c.out_sec !== undefined) {
-      targetItem.setOutPoint(c.out_sec, 4);
-    }
-    if (c.kind === "audio" && aTrack) {
-      aTrack.insertClip(targetItem, cursor);
-    } else if (vTrack) {
-      vTrack.insertClip(targetItem, cursor);
-    }
-    inserted++;
-  }
-  return "inserted:" + inserted;
-}
-"#;
+    let jsx = format!(
+        "/* OrangeLink ExtendScript helper for Premiere Pro */\n{PREMIERE_JSX_HELPERS}\nfunction OrangeLink_ProcessRequest(jsonText) {{\n  var req = JSON.parse(jsonText);\n  return OrangeLink_ProcessPayload(req);\n}}\n"
+    );
 
     let readme = "OrangeLink Premiere Pro CEP Bridge\r\n\
 ==================================\r\n\
-1. Copy the entire `com.orangelink.nlebridge` folder into:\r\n\
+1. Use \"一鍵安裝到 Premiere Pro\" in OrangeLink Settings -> 整合, or copy `com.orangelink.nlebridge` into:\r\n\
    %APPDATA%\\Adobe\\CEP\\extensions\\com.orangelink.nlebridge\r\n\
-2. Enable CEP PlayerDebugMode in Registry (HKCU\\Software\\Adobe\\CSXS.11 -> PlayerDebugMode = \"1\").\r\n\
+2. Ensure CEP PlayerDebugMode is enabled (HKCU\\Software\\Adobe\\CSXS.9..12 -> PlayerDebugMode = \"1\").\r\n\
 3. Restart Premiere Pro and open: Window -> Extensions -> OrangeLink Bridge.\r\n\
-4. In OrangeLink, right-click any asset or marked clip and choose \"傳送到 Premiere Pro\".\r\n";
+4. In OrangeLink, right-click assets or multi-select clips and choose \"傳送到 Premiere Pro\".\r\n";
 
     write_atomic(&root.join("CSXS").join("manifest.xml"), manifest.as_bytes())?;
     write_atomic(&root.join("index.html"), html.as_bytes())?;
@@ -645,89 +1093,139 @@ mod tests {
             name: "clip_a.mp4".into(),
             path: path.into(),
             kind: "video".into(),
+            width: 1920,
+            height: 1080,
             fps: Some(30.0),
             duration: Some(12.0),
             in_sec,
             out_sec,
             label: Some("高光片段".into()),
+            crop_x: None,
+            note: Some("聊天 ×3.2".into()),
+            subtitle_path: None,
         }
     }
 
     #[test]
-    fn all_nle_kinds_resolve_to_matching_adapter() {
+    fn all_nle_kinds_resolve_to_matching_adapter_and_slugs_roundtrip() {
         for kind in NleKind::ALL {
             let adapter = adapter_for(kind);
             assert_eq!(adapter.kind(), kind);
+            assert_eq!(NleKind::from_slug(kind.slug()), Some(kind));
             let _ = adapter.capabilities();
         }
+        assert_eq!(InsertMode::from_slug("playhead"), Some(InsertMode::AtPlayhead));
+        assert_eq!(InsertMode::from_slug("append"), Some(InsertMode::AppendToTimeline));
+        assert_eq!(InsertMode::from_slug("bin"), Some(InsertMode::ImportToBin));
     }
 
     #[test]
-    fn premiere_adapter_queues_atomic_json_and_jsx() {
+    fn premiere_adapter_advances_cursor_in_forward_order_and_creates_subclips() {
         let dir = std::env::temp_dir().join(format!("orangelink-nle-ppro-{}", crate::model::new_id()));
         let req = NleRequest::new(
             NleKind::PremierePro,
             InsertMode::AtPlayhead,
             "OrangeLink",
-            vec![sample_clip(r"F:\Media\test clip.mp4", Some(2.0), Some(7.5))],
+            vec![
+                sample_clip(r"F:\Media\stream.mp4", Some(2.0), Some(7.5)),
+                sample_clip(r"F:\Media\stream.mp4", Some(20.0), Some(25.0)),
+            ],
         );
         let res = adapter_for(NleKind::PremierePro).dispatch(&req, &dir).unwrap();
-        assert_eq!(res.clip_count, 1);
+        assert_eq!(res.clip_count, 2);
         let job = res.bridge_job.expect("inbox json");
         let jsx = res.artifact.expect("jsx artifact");
-        assert!(job.is_file());
-        assert!(jsx.is_file());
-        let parsed: NleRequest = serde_json::from_str(&std::fs::read_to_string(&job).unwrap()).unwrap();
-        assert_eq!(parsed.schema_version, 1);
-        assert_eq!(parsed.clips[0].in_sec, Some(2.0));
+        assert!(job.is_file() && jsx.is_file());
         let jsx_src = std::fs::read_to_string(&jsx).unwrap();
-        assert!(jsx_src.contains(r"F:\\Media\\test clip.mp4"));
+        assert!(jsx_src.contains("cursor += Math.max(0.04, dur);"), "cursor must advance after each clip so clips are not reversed");
+        assert!(jsx_src.contains("createSubClip"), "multiple subclips from the same source video should use subclips");
+        assert!(jsx_src.contains("OrangeLink_FindOrCreateBin"), "standalone jsx must reuse existing OrangeLink bin");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn after_effects_adapter_generates_valid_extendscript_with_escaped_paths() {
+    fn after_effects_adapter_sequences_layers_in_append_mode() {
         let dir = std::env::temp_dir().join(format!("orangelink-nle-ae-{}", crate::model::new_id()));
         let req = NleRequest::new(
             NleKind::AfterEffects,
             InsertMode::AppendToTimeline,
             "Comp 1",
-            vec![sample_clip(r#"C:\Clip "A"\v.mp4"#, Some(1.5), Some(4.0))],
+            vec![
+                sample_clip(r#"C:\Clip "A"\v1.mp4"#, Some(1.5), Some(4.0)),
+                sample_clip(r#"C:\Clip "A"\v2.mp4"#, Some(0.0), Some(3.0)),
+            ],
         );
         let res = adapter_for(NleKind::AfterEffects).dispatch(&req, &dir).unwrap();
         let jsx = std::fs::read_to_string(res.artifact.unwrap()).unwrap();
-        assert!(jsx.contains(r#"C:\\Clip \"A\"\\v.mp4"#));
-        assert!(jsx.contains("layer.inPoint = 1.500;"));
-        assert!(jsx.contains("layer.outPoint = 4.000;"));
+        assert!(jsx.contains(r#"C:\\Clip \"A\"\\v1.mp4"#));
+        assert!(jsx.contains("layer.startTime = cursor - 1.500;"));
+        assert!(jsx.contains("layer.outPoint = cursor + 2.500;"));
+        assert!(jsx.contains("cursor += 2.500;"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn davinci_and_generic_adapters_write_fcp7_xml_with_subclips() {
+    fn davinci_and_generic_adapters_use_exact_ntsc_rates_and_audio_tracks() {
         let dir = std::env::temp_dir().join(format!("orangelink-nle-xml-{}", crate::model::new_id()));
-        let req = NleRequest::new(
-            NleKind::DavinciResolve,
-            InsertMode::AtPlayhead,
-            "Resolve Seq",
-            vec![sample_clip(r"D:\Clips\a b.mp4", Some(1.0), Some(3.0))],
-        );
+        let mut ntsc_clip = sample_clip(r"D:\Clips\a b.mp4", Some(0.0), Some(3600.0));
+        ntsc_clip.fps = Some(29.97);
+        ntsc_clip.duration = Some(3600.0);
+        ntsc_clip.crop_x = Some(0.25);
+        let req = NleRequest::new(NleKind::DavinciResolve, InsertMode::AtPlayhead, "Resolve Seq", vec![ntsc_clip]);
         let res = adapter_for(NleKind::DavinciResolve).dispatch(&req, &dir).unwrap();
-        let xml = std::fs::read_to_string(res.artifact.unwrap()).unwrap();
-        assert!(xml.contains("<xmeml version=\"4\">"));
-        assert!(xml.contains("<in>30</in><out>90</out>"));
+        let xml_path = res.artifact.unwrap();
+        let xml = std::fs::read_to_string(&xml_path).unwrap();
+        assert!(xml.contains("<ntsc>TRUE</ntsc>"), "29.97 fps must emit NTSC TRUE");
+        // 1 hour at 29.97 NTSC is 107892 frames, not 108000 (prevents 3.6 s drift).
+        assert!(xml.contains("<out>107892</out>"), "{xml}");
+        assert!(xml.contains("<audio>") && xml.contains("<mediatype>audio</mediatype>"), "video sequence must include audio track");
+        assert!(xml.contains("<width>1080</width><height>1920</height>") && xml.contains("Basic Motion"), "crop_x should emit 9:16 vertical motion");
         assert!(xml.contains("file://localhost/D%3a/Clips/a%20b.mp4"));
+        assert!(dir.join("outbox").join(format!("resolve-{}.py", req.id)).is_file(), "companion Resolve script written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn premiere_cep_bundle_writes_all_required_files() {
+    fn capcut_adapter_writes_draft_content_with_microseconds_and_srt_subtitles() {
+        let dir = std::env::temp_dir().join(format!("orangelink-nle-capcut-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let srt = dir.join("stream.srt");
+        std::fs::write(&srt, "1\n00:00:03,000 --> 00:00:05,500\n太神啦！\n\n2\n00:00:15,000 --> 00:00:18,000\n範圍外的台詞\n").unwrap();
+
+        let mut clip = sample_clip(r"F:\Stream\stream.mp4", Some(2.0), Some(7.0));
+        clip.crop_x = Some(0.5);
+        clip.subtitle_path = Some(srt.to_string_lossy().to_string());
+        let req = NleRequest::new(NleKind::CapCut, InsertMode::AppendToTimeline, "精華草稿", vec![clip]);
+        let res = adapter_for(NleKind::CapCut).dispatch(&req, &dir).unwrap();
+        let draft_dir = res.artifact.expect("capcut draft dir");
+        assert!(draft_dir.join("draft_content.json").is_file());
+        assert!(draft_dir.join("draft_meta_info.json").is_file());
+
+        let content: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        assert_eq!(content["duration"], 5_000_000);
+        assert_eq!(content["canvas_config"]["ratio"], "9:16");
+        assert_eq!(content["materials"]["videos"].as_array().unwrap().len(), 1);
+        assert_eq!(content["materials"]["texts"].as_array().unwrap().len(), 1, "only overlapping SRT cue is imported");
+        assert!(content["materials"]["texts"][0]["content"].as_str().unwrap().contains("太神啦"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn premiere_cep_bundle_waits_for_callback_before_moving_inbox_and_prunes_history() {
         let dir = std::env::temp_dir().join(format!("orangelink-cep-{}", crate::model::new_id()));
         let out = write_premiere_cep_extension_into(&dir).unwrap();
         assert!(out.join("CSXS").join("manifest.xml").is_file());
-        assert!(out.join("index.html").is_file());
-        assert!(out.join("main.js").is_file());
-        assert!(out.join("jsx").join("orangelink_bridge.jsx").is_file());
-        assert!(out.join("README.txt").is_file());
+        let main_js = std::fs::read_to_string(out.join("main.js")).unwrap();
+        assert!(main_js.contains("res === \"no-project\""), "CEP panel must leave jobs queued when no project is open");
+        assert!(main_js.contains("var busy = false;"), "CEP panel must prevent overlapping polls");
+
+        let outbox = dir.join("outbox");
+        std::fs::create_dir_all(&outbox).unwrap();
+        for i in 0..8 {
+            std::fs::write(outbox.join(format!("old-{i}.xml")), b"x").unwrap();
+        }
+        prune_old_bridge_files(&dir, 3);
+        assert_eq!(std::fs::read_dir(&outbox).unwrap().count(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

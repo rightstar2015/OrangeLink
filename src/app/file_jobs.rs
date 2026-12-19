@@ -18,6 +18,7 @@ const FRAME_TIMEOUT: Duration = Duration::from_secs(60);
 pub struct FileJobs {
     pub copy: Option<FileCopy>,
     pub captures: Vec<Capture>,
+    pub slices: Vec<RangeSlice>,
 }
 
 /// Copying the selected items' files into a folder.
@@ -40,6 +41,16 @@ pub struct Capture {
     rx: Receiver<Result<Vec<crate::model::PaletteColor>, String>>,
     cancel: Arc<AtomicBool>,
     as_thumb: bool,
+}
+
+/// A quick `[start..end]` sub-range slice being written to `captures/` and copied to the OS clipboard.
+pub struct RangeSlice {
+    id: String,
+    start: f64,
+    end: f64,
+    out: PathBuf,
+    rx: Receiver<Result<(), String>>,
+    cancel: Arc<AtomicBool>,
 }
 
 /// Copies each `(from, to)`, sending whether it worked; stops when `cancel` is set.
@@ -549,10 +560,79 @@ impl App {
                 }
             }
         }
+        let mut s = 0;
+        while s < self.files.slices.len() {
+            let result = match state::poll(&self.files.slices[s].rx) {
+                Reply::Pending => {
+                    s += 1;
+                    continue;
+                }
+                Reply::Done(r) => r,
+                Reply::Lost => Err(crate::i18n::tr(state::LOST).to_string()),
+            };
+            let job = self.files.slices.remove(s);
+            if !self.lib.as_ref().is_some_and(|l| l.items.contains_key(&job.id)) {
+                continue;
+            }
+            match result {
+                Ok(()) => {
+                    let copied = crate::clipboard::copy_files(std::slice::from_ref(&job.out));
+                    self.mark_used(std::slice::from_ref(&job.id));
+                    self.clip_ui.last_slice = Some((job.id, job.start, job.end, job.out.clone()));
+                    let msg = if copied {
+                        t!("已剪出區間並複製檔案到剪貼簿（可 Ctrl+V 貼入剪輯軟體，或拖曳下方膠囊）")
+                    } else {
+                        t!("已剪出區間檔案（可拖曳下方膠囊到剪輯軟體）")
+                    };
+                    self.toast_with(msg, t!("在檔案總管中顯示"), Action::RevealPath(job.out));
+                }
+                Err(_) if job.cancel.load(Ordering::Relaxed) => self.toast(t!("已取消剪出區間")),
+                Err(e) => self.toast_error(t!("剪出區間失敗：{e}", e)),
+            }
+        }
+    }
+
+    /// Slices `[a..b]` of an audio or video item on a background thread into `captures/`
+    /// and puts the resulting file onto the Windows file clipboard (`CF_HDROP`).
+    pub(crate) fn slice_range_to_clipboard(&mut self, id: &str, a: f64, b: f64) {
+        let Some(lib) = &self.lib else { return };
+        let Some(ff) = self.ffmpeg_dir.clone() else {
+            return self.toast(t!("需要 FFmpeg 才能剪出區間"));
+        };
+        let Some(it) = lib.items.get(id) else { return };
+        let max = it.duration.unwrap_or(f64::MAX);
+        let (start, end) = (a.min(b).clamp(0.0, max), a.max(b).clamp(0.0, max));
+        if end - start < 0.05 {
+            return self.toast(t!("片段太短：請先設定入點 (I) 和出點 (O)"));
+        }
+        let dir = lib.root.join("captures");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            return self.toast_error(t!("無法建立輸出資料夾 {dir}：{e}", dir = dir.display(), e));
+        }
+        let video = it.kind == MediaKind::Video;
+        let ext = if video {
+            it.ext.as_str()
+        } else if end - start <= 60.0 {
+            "wav"
+        } else {
+            "m4a"
+        };
+        let s0 = format!("{start:.1}").replace('.', "p");
+        let s1 = format!("{end:.1}").replace('.', "p");
+        let out = unique_path(&dir.join(format!("{}_slice_{s0}s-{s1}s.{ext}", sanitize_file_name(&it.name))));
+        let input = lib.file_path(it);
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (o, c, ctx) = (out.clone(), cancel.clone(), self.egui_ctx.clone());
+        std::thread::spawn(move || {
+            let _ = tx.send(media::slice_media_range(&ff, &input, start, end, &o, video, &c));
+            ctx.request_repaint();
+        });
+        self.files.slices.push(RangeSlice { id: id.to_string(), start, end, out, rx, cancel });
     }
 
     pub(super) fn capture_job(&self) -> Option<jobs::BgJob> {
-        let n = self.files.captures.len();
+        let n = self.files.captures.len() + self.files.slices.len();
         (n > 0).then(|| jobs::BgJob::new(jobs::JobKind::Capture, t!("擷取畫面"), if n > 1 { t!("{n} 張", n) } else { t!("FFmpeg 處理中").to_string() }, None))
     }
 
@@ -566,6 +646,9 @@ impl App {
             jobs::JobKind::Capture => {
                 for c in &self.files.captures {
                     c.cancel.store(true, Ordering::Relaxed);
+                }
+                for s in &self.files.slices {
+                    s.cancel.store(true, Ordering::Relaxed);
                 }
             }
             _ => {}

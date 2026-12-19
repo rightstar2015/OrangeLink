@@ -357,6 +357,7 @@ fn import_one(
         }
 
         let kind = kind_of(path);
+        let ext = ext_of(path);
         let thumb_path = dir.join(THUMB_FILE);
         let (mut width, mut height, mut duration, mut palette) = (0, 0, None, Vec::new());
         let (mut fps, mut codec) = (None, None);
@@ -369,6 +370,16 @@ fn import_one(
                 let shown = crate::imaging::representative_gif_frame(path).unwrap_or(img);
                 palette = extract_palette(&shown);
                 have_thumb = save_thumbnail(&shown, &thumb_path).is_ok();
+            } else if ext == "svg" {
+                if let Some((w, h)) = crate::imaging::probe_svg_dimensions(path) {
+                    (width, height) = (w, h);
+                }
+            }
+        } else if ext == "cube" {
+            if let Some(specimen) = crate::imaging::render_cube_lut_specimen(path, THUMB_SIDE, THUMB_SIDE * 2 / 3) {
+                let dyn_img = image::DynamicImage::ImageRgba8(specimen);
+                palette = extract_palette(&dyn_img);
+                have_thumb = save_thumbnail(&dyn_img, &thumb_path).is_ok();
             }
         }
         if !have_thumb && kind != MediaKind::Other {

@@ -28,6 +28,8 @@ impl App {
             }
         }
 
+        let audio_tracks = self.audio_tracks.clone();
+        let mut selected_track = self.audio_track;
         let Some(p) = &mut self.player else { return };
         let clips: Vec<crate::model::Clip> = self.lib.as_ref().and_then(|l| l.items.get(&p.id)).map(|i| i.clips.clone()).unwrap_or_default();
         let selected: std::collections::HashSet<String> = self.clip_ui.sel.clone();
@@ -213,8 +215,35 @@ impl App {
                         if ui.add(add_btn).on_hover_text(t!("加入片段（快速鍵 Enter）")).clicked() {
                             self.acts.borrow_mut().push(Action::AddClip(p.id.clone(), start, end, None));
                         }
+                        if ui
+                            .button(t!("🎧 剪出區間"))
+                            .on_hover_text(t!("快速剪出目前入出點區間並複製檔案到剪貼簿（可直接 Ctrl+V 貼入剪輯軟體）"))
+                            .clicked()
+                        {
+                            self.acts.borrow_mut().push(Action::SliceRange { id: p.id.clone(), start, end });
+                        }
                         if ui.small_button("✖").on_hover_text(t!("清除入點／出點")).clicked() {
                             self.mark = (None, None);
+                        }
+                    }
+                    if let Some((_, s0, s1, path)) = self
+                        .clip_ui
+                        .last_slice
+                        .as_ref()
+                        .filter(|(sid, _, _, path)| *sid == p.id && path.is_file())
+                    {
+                        let chip_label = t!("📦 拖曳區間 ({dur}s)", dur = format!("{:.1}", (s1 - s0).max(0.0)));
+                        let chip_btn = egui::Button::new(RichText::new(chip_label).color(info()))
+                            .stroke(Stroke::new(1.0_f32, info().gamma_multiply(0.6)))
+                            .sense(Sense::click_and_drag());
+                        let r = ui
+                            .add(chip_btn)
+                            .on_hover_text(t!("拖曳到視窗外可直接丟進 Premiere／Resolve／剪映時間軸；點一下再次複製到剪貼簿"));
+                        if r.drag_started() || r.dragged() {
+                            egui::DragAndDrop::set_payload(ui.ctx(), crate::app::DragFiles(vec![path.clone()]));
+                        }
+                        if r.clicked() {
+                            self.acts.borrow_mut().push(Action::CopySlicedPath(path.clone()));
                         }
                     }
                     if p.has_frames() && ui.button("📷").on_hover_text(t!("擷取目前畫面成圖片")).clicked() {
@@ -224,13 +253,47 @@ impl App {
                         self.acts.borrow_mut().push(Action::FrameAsThumbnail(p.id.clone(), pos));
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut volume = p.volume;
+                        let mut volume = self.config.effective_volume();
                         ui.spacing_mut().slider_width = 80.0;
-                        if ui.add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false)).changed() {
+                        let vol_resp = ui.add(egui::Slider::new(&mut volume, 0.0..=1.0).show_value(false));
+                        if vol_resp.changed() {
                             p.set_volume(volume);
                             self.config.volume = volume;
+                            self.config.muted = volume <= 0.001;
                         }
-                        ui.label(RichText::new("🔊").color(tokens().text_muted));
+                        if vol_resp.drag_stopped() || (vol_resp.changed() && !vol_resp.dragged()) {
+                            self.config.save();
+                        }
+                        let muted = self.config.muted || self.config.volume <= 0.001;
+                        let vol_icon = if muted { "🔇" } else if self.config.volume <= 0.5 { "🔉" } else { "🔊" };
+                        if ui.add(egui::Button::new(RichText::new(vol_icon).color(tokens().text_muted)).frame(false)).clicked() {
+                            if muted {
+                                self.config.muted = false;
+                                if self.config.volume <= 0.001 {
+                                    self.config.volume = 0.5;
+                                }
+                            } else {
+                                self.config.muted = true;
+                            }
+                            p.set_volume(self.config.effective_volume());
+                            self.config.save();
+                        }
+                        if audio_tracks.len() >= 2 {
+                            let track_label = t!("🔊 音軌 {n}/{total}", n = selected_track + 1, total = audio_tracks.len());
+                            egui::ComboBox::from_id_salt("audio-track-select")
+                                .width(110.0)
+                                .selected_text(track_label)
+                                .show_ui(ui, |ui| {
+                                    for tr in &audio_tracks {
+                                        let label = if !tr.title.is_empty() {
+                                            format!("{} — {} ({}ch)", tr.index + 1, tr.title, tr.channels)
+                                        } else {
+                                            format!("{} ({}, {}ch)", tr.index + 1, tr.codec, tr.channels)
+                                        };
+                                        ui.selectable_value(&mut selected_track, tr.index, label);
+                                    }
+                                });
+                        }
                         ui.separator();
                         let whole = view.span() >= dur - 1e-6;
                         if ui.add_enabled(!whole, egui::Button::new(RichText::new(t!("整場")).small())).on_hover_text(t!("時間軸顯示整場")).clicked() {
@@ -252,6 +315,14 @@ impl App {
                 }
             });
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(DOCK_HEIGHT), dock.response.rect.height()));
+        if selected_track != self.audio_track {
+            let switched = self.player.as_mut().is_some_and(|p| p.set_audio_track(selected_track));
+            if switched {
+                self.audio_track = selected_track;
+            } else {
+                self.toast(t!("需要 FFmpeg 才能切換多音軌"));
+            }
+        }
         self.timeline = Some((item_id.clone(), view_to.unwrap_or(view)));
         self.clip_ui.drag = drag;
         if let Some(cid) = picked {

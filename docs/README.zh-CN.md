@@ -51,9 +51,13 @@ OrangeLink 是 Windows 上的素材管理与视频剪辑工作流工具。你可
 
 ![在视频上按 I 设入点、O 设出点，再按 Enter 加入片段](images/clips.gif)
 
-### 直播精华候选与 Premiere XML
+### 直播精华候选、多音轨、ASS 叠层与 NLE 桥接
 
-预览直播录像时，进度条上方可以显示聊天室热度（读取和视频同名的 `.live_chat.json`）与音量，并自动在高峰前后建立精华候选，标出被选上的原因。候选片段用 ↑ ↓ 切换，按 Y 保留、N 删除。选好的片段可以导出成 Premiere Pro 用的 XML（实验性，不保证每个版本都能完整读取）。
+- **NLE 剪辑软件兼容层**：内置统一 `NleAdapter` 桥接，支持 **Premiere Pro**（一键安装 CEP 面板并启用 `PlayerDebugMode`、顺序插入子片段）、**DaVinci Resolve**（FCP7 XML + Python 自动导入）、**After Effects**（`.jsx`）、**CapCut / 剪映**（原生 `draft_content.json` 草稿含字幕轨）与 MCP `send_to_nle` 批量送轨。
+- **OBS 多音轨与 ASS 样式叠层**：自动检测多音轨录像并在时间轴切换音轨（同步联动播放、Whisper 转录与音量分析）；内置 4 款 ASS 动态样式字幕模板与右上角半透明直播聊天室弹幕（`.live_chat.json`）烧录／导出。
+- **音效波形、字体与全格式预览**：无封面音频生成双色 Peak/RMS 波形卡（含 dBFS 与 BPM），支持波形拖拽框选并一键剪出／OLE 拖入剪辑软件；支持系统已安装字体异步预览、收藏与并排试字；支持动态 GIF / WebP / APNG、`.cube` 3D LUT 调色对照卡、SVG 尺寸解析与最多 8 张置顶参考小窗；支持自动分类规则与安全监视文件夹。
+
+预览直播录像时，进度条上方可以显示聊天室热度（读取和视频同名的 `.live_chat.json`）与音量，并自动在高峰前后建立精华候选，标出被选上的原因。候选片段用 ↑ ↓ 切换，按 Y 保留、N 删除。
 
 ### 相似与重复
 

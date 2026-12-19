@@ -385,20 +385,27 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Unified dangerous executable, script, shortcut, disk-image, and run-on-open
+/// extensions rejected by both WebClip and Watch Folders.
+pub fn is_dangerous_executable_name(name: &str) -> bool {
+    const BLOCKED: &[&str] = &[
+        "exe", "com", "scr", "pif", "cpl", "dll", "sys", "ocx", "msi", "msp", "mst", "msix", "msixbundle", "appx",
+        "appxbundle", "application", "bat", "cmd", "ps1", "psm1", "psd1", "vb", "vbs", "vbe", "js", "jse", "wsf", "wsh",
+        "hta", "ins", "isp", "sct", "shb", "jar", "lnk", "url", "scf", "reg", "inf", "chm", "xll", "gadget",
+        // Disk images open as a drive whose files lose the warning; and Windows'
+        // other run-on-open formats.
+        "iso", "img", "vhd", "vhdx", "appref-ms", "settingcontent-ms", "library-ms", "search-ms", "searchconnector-ms",
+        "diagcab", "msc", "ws", "wsc", "website", "cab",
+    ];
+    let trimmed = name.trim_end_matches(['.', ' ']);
+    // Not Path::extension: for ".exe" that is None, but Windows runs it as an exe.
+    trimmed.rsplit_once('.').is_some_and(|(_, e)| BLOCKED.contains(&e.to_ascii_lowercase().as_str()))
+}
+
 /// Files Windows runs when opened. Checked on the final name, after `file_name` has
 /// removed the trailing dots and spaces Windows would ignore.
 fn is_executable(name: &str) -> bool {
-    const BLOCKED: &[&str] = &[
-        "exe", "com", "scr", "pif", "cpl", "dll", "sys", "ocx", "msi", "msp", "mst", "msix", "msixbundle", "appx",
-        "appxbundle", "application", "bat", "cmd", "ps1", "psm1", "psd1", "vbs", "vbe", "js", "jse", "wsf", "wsh", "hta",
-        "jar", "lnk", "url", "scf", "reg", "inf", "chm", "xll", "gadget",
-        // Disk images open as a drive whose files lose the warning; and Windows'
-        // other run-on-open formats.
-        "iso", "img", "vhd", "vhdx", "appref-ms", "settingcontent-ms", "library-ms", "search-ms", "diagcab", "msc", "ws",
-        "wsc", "website", "cab",
-    ];
-    // Not Path::extension: for ".exe" that is None, but Windows runs it as an exe.
-    name.rsplit_once('.').is_some_and(|(_, e)| BLOCKED.contains(&e.to_ascii_lowercase().as_str()))
+    is_dangerous_executable_name(name)
 }
 
 fn ext_for_mime(mime: &str) -> Option<&'static str> {

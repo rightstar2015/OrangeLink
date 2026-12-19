@@ -139,11 +139,14 @@ struct FfmpegPlayer {
     run: Option<Arc<Run>>,
     audio: Option<Arc<rodio::Sink>>,
     volume: f32,
+    audio_track: usize,
     /// ffmpeg failing to start, reported from the spawning thread.
     spawn_error: Option<Receiver<String>>,
     /// The frame at a position sought to while paused, being decoded; the newest
     /// request wins.
     still: Option<Receiver<Vec<u8>>>,
+    /// Cancels any previous or closing `show_still` FFmpeg subprocess immediately.
+    still_cancel: Arc<AtomicBool>,
     /// The still-frame grab ended without a frame; the player stops waiting for one.
     still_lost: bool,
 }
@@ -163,26 +166,30 @@ impl FfmpegPlayer {
             run: None,
             audio: None,
             volume,
+            audio_track: 0,
             spawn_error: None,
             still: None,
+            still_cancel: Arc::new(AtomicBool::new(false)),
             still_lost: false,
         }
     }
 
     /// Decodes the single frame at the paused position, so seeking or stepping
-    /// while paused shows where it landed.
+    /// while paused shows where it landed. Any earlier in-flight still grab is cancelled.
     fn show_still(&mut self) {
         let Some([w, h]) = self.frame_size else { return };
+        self.still_cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.still_cancel = cancel.clone();
         let (tx, rx) = sync_channel(1);
         self.still = Some(rx);
         let mut cmd = ffmpeg(&self.ffmpeg_dir);
         cmd.args(["-ss", &format!("{:.3}", self.base), "-i"])
             .arg(&self.path)
-            .args(["-an", "-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
-            .stdout(Stdio::piped());
+            .args(["-an", "-frames:v", "1", "-vf", &format!("scale={w}:{h}"), "-f", "rawvideo", "-pix_fmt", "rgba", "-"]);
         thread::spawn(move || {
-            if let Ok(out) = cmd.output() {
-                if out.stdout.len() == w * h * 4 {
+            if let Ok(Some(out)) = crate::process::raw_output_or_cancel(&mut cmd, &cancel) {
+                if out.status.success() && out.stdout.len() == w * h * 4 {
                     let _ = tx.send(out.stdout);
                 }
             }
@@ -204,6 +211,7 @@ impl FfmpegPlayer {
     }
 
     fn stop_processes(&mut self) {
+        self.still_cancel.store(true, Ordering::Relaxed);
         if let Some(sink) = self.audio.take() {
             sink.stop();
         }
@@ -244,7 +252,7 @@ impl FfmpegPlayer {
             let mut cmd = ffmpeg(&self.ffmpeg_dir);
             cmd.args(["-ss", &seek, "-i"])
                 .arg(&self.path)
-                .args(["-vn", "-f", "s16le", "-ac", "2", "-ar", &SAMPLE_RATE.to_string(), "-"])
+                .args(["-map", &format!("0:a:{}?", self.audio_track), "-vn", "-f", "s16le", "-ac", "2", "-ar", &SAMPLE_RATE.to_string(), "-"])
                 .stdout(Stdio::piped());
             (cmd, sink.clone())
         });
@@ -267,7 +275,7 @@ impl FfmpegPlayer {
                         }
                     }
                     Err(e) => {
-                        let _ = err_tx.send(t!("無法啟動 ffmpeg：{e}", e));
+                        let _ = err_tx.send(t!("無法啟動 FFmpeg：{e}", e));
                         return;
                     }
                 }
@@ -309,6 +317,20 @@ impl FfmpegPlayer {
         self.volume = v;
         if let Some(sink) = &self.audio {
             sink.set_volume(v);
+        }
+    }
+
+    fn set_audio_track(&mut self, track: usize) {
+        if self.audio_track == track {
+            return;
+        }
+        let playing = self.is_playing();
+        let pos = self.position();
+        self.pause();
+        self.audio_track = track;
+        self.base = pos;
+        if playing {
+            self.play();
         }
     }
 
@@ -387,6 +409,7 @@ pub struct Player {
     fall_back: bool,
     pub texture: Option<egui::TextureHandle>,
     pub volume: f32,
+    audio_track: usize,
     pub error: Option<String>,
     /// Pause when playback reaches this position (playing a marked clip).
     pub stop_at: Option<f64>,
@@ -447,6 +470,7 @@ impl Player {
             backend,
             texture: None,
             volume,
+            audio_track: 0,
             error: None,
             stop_at: None,
             range: None,
@@ -718,6 +742,28 @@ impl Player {
         }
     }
 
+    /// Selects which audio stream (`0:a:{track}`) to play. Non-zero tracks require
+    /// the FFmpeg backend, switching from Media Foundation seamlessly at the same position.
+    pub fn set_audio_track(&mut self, track: usize) -> bool {
+        if self.audio_track == track {
+            return true;
+        }
+        #[cfg(windows)]
+        if matches!(self.backend, Backend::Mf(_)) && track > 0 {
+            if self.ffmpeg_dir.is_none() {
+                return false;
+            }
+            self.audio_track = track;
+            self.switch_to_ffmpeg("切換音軌");
+            return true;
+        }
+        self.audio_track = track;
+        if let Backend::Ffmpeg(b) = &mut self.backend {
+            b.set_audio_track(track);
+        }
+        true
+    }
+
     /// Advances to the frame for the current time and uploads it. Call every frame.
     pub fn update(&mut self, ctx: &egui::Context) {
         self.step_back(ctx);
@@ -750,6 +796,10 @@ impl Player {
         if let Some((rgba, size)) = frame {
             self.awaiting_frame = None;
             self.upload(ctx, size, &rgba);
+            #[cfg(windows)]
+            if let Backend::Mf(b) = &self.backend {
+                b.recycle(rgba);
+            }
         }
         if self.awaiting_frame.is_some_and(|t| t.elapsed().as_secs_f64() < 5.0) {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
@@ -779,6 +829,7 @@ impl Player {
         crate::log::info("player", format!("改用 FFmpeg 播放 {}：{why}", self.path.display()));
         let (pos, playing) = (self.position(), self.is_playing());
         let mut ff = FfmpegPlayer::new(dir, self.path.clone(), self.duration, self.fps, self.frame_size, self.volume);
+        ff.audio_track = self.audio_track;
         self.fall_back = false;
         // FFmpeg plays at normal speed only; 2x or reverse would be shown but not done.
         self.rate = 1.0;

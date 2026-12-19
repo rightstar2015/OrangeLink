@@ -16,6 +16,45 @@ pub const LOCK_FILE: &str = "library.lock";
 pub const IMAGES_DIR: &str = "images";
 pub const META_FILE: &str = "metadata.json";
 pub const THUMB_FILE: &str = "_thumbnail.png";
+pub const ITEMS_CACHE_FILE: &str = "items-cache.json";
+const ITEMS_CACHE_VERSION: u32 = 1;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct ItemsCache {
+    version: u32,
+    entries: Vec<CachedItemEntry>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CachedItemEntry {
+    mtime_ns: u128,
+    len: u64,
+    item: Item,
+}
+
+fn file_stamp(meta: &fs::Metadata) -> (u128, u64) {
+    let ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_nanos());
+    (ns, meta.len())
+}
+
+fn read_items_cache(root: &Path) -> HashMap<String, ((u128, u64), Item)> {
+    let Ok(bytes) = fs::read(root.join(ITEMS_CACHE_FILE)) else { return HashMap::new() };
+    let Ok(parsed) = serde_json::from_slice::<ItemsCache>(strip_bom(&bytes)) else {
+        return HashMap::new();
+    };
+    if parsed.version != ITEMS_CACHE_VERSION {
+        return HashMap::new();
+    }
+    parsed
+        .entries
+        .into_iter()
+        .map(|e| (e.item.id.clone(), ((e.mtime_ns, e.len), e.item)))
+        .collect()
+}
 /// Days of backups kept; each day keeps its first and its newest backup.
 const BACKUP_DAYS: usize = 10;
 /// Backups made just before a restore, kept apart from the daily ones.
@@ -51,6 +90,9 @@ pub struct Library {
     changed_since_backup: bool,
     /// When this window last wrote a backup of the library.
     last_backup: Option<std::time::Instant>,
+    /// Last seen `(mtime_ns, byte_len)` of each item's `metadata.json`, for `items-cache.json`.
+    meta_stamps: HashMap<String, (u128, u64)>,
+    cache_dirty: bool,
 }
 
 pub struct Unreadable {
@@ -369,6 +411,8 @@ impl Library {
             captured: Vec::new(),
             changed_since_backup: false,
             last_backup: None,
+            meta_stamps: HashMap::new(),
+            cache_dirty: false,
         })
     }
 
@@ -399,27 +443,47 @@ impl Library {
             .collect();
         // A folder without metadata.json is left over from an interrupted import; a
         // metadata.json that can't be read is an item the user would lose without notice.
-        let results: Vec<std::result::Result<Item, Unreadable>> = dirs
+        // An unchanged metadata.json whose `(mtime_ns, len)` matches `items-cache.json`
+        // skips opening and parsing its small file, turning tens of thousands of random
+        // reads into a single sequential snapshot read + parallel metadata stat.
+        type OpenEntry = (std::result::Result<Item, Unreadable>, (u128, u64), bool);
+        let cached = read_items_cache(root);
+        let results: Vec<OpenEntry> = dirs
             .par_iter()
-            .filter(|d| d.join(META_FILE).is_file())
-            .map(|d| {
+            .filter_map(|d| {
+                let meta_path = d.join(META_FILE);
+                let m = fs::metadata(&meta_path).ok().filter(fs::Metadata::is_file)?;
+                let stamp = file_stamp(&m);
                 let id = d.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                fs::read(d.join(META_FILE))
+                if stamp.0 > 0 {
+                    if let Some((c_stamp, c_item)) = cached.get(&id) {
+                        if *c_stamp == stamp && c_item.id == id {
+                            return Some((Ok(c_item.clone()), stamp, true));
+                        }
+                    }
+                }
+                let parsed = fs::read(&meta_path)
                     .map_err(|e| e.to_string())
                     .and_then(|b| serde_json::from_slice::<Item>(strip_bom(&b)).map_err(|e| e.to_string()))
-                    .map_err(|error| Unreadable { id, error })
+                    .map_err(|error| Unreadable { id, error });
+                Some((parsed, stamp, false))
             })
             .collect();
-        let mut items = HashMap::new();
+        let mut items = HashMap::with_capacity(results.len());
+        let mut meta_stamps = HashMap::with_capacity(results.len());
         let mut unreadable = Vec::new();
-        for r in results {
+        let mut all_from_cache = true;
+        for (r, stamp, from_cache) in results {
+            all_from_cache &= from_cache;
             match r {
                 Ok(item) => {
+                    meta_stamps.insert(item.id.clone(), stamp);
                     items.insert(item.id.clone(), item);
                 }
                 Err(u) => unreadable.push(u),
             }
         }
+        let cache_dirty = !all_from_cache || cached.len() != items.len();
         unreadable.sort_by(|a, b| a.id.cmp(&b.id));
         let mut lib = Self {
             root: root.to_path_buf(),
@@ -435,6 +499,8 @@ impl Library {
             recovered,
             changed_since_backup: false,
             last_backup: None,
+            meta_stamps,
+            cache_dirty,
         };
         lib.refresh_missing();
         if repair_folder_tree(&mut lib.meta.folders) {
@@ -457,7 +523,30 @@ impl Library {
         }
         // After the seeding, so the backup has the default smart folders too.
         lib.backup_if_due();
+        lib.refresh_items_cache_if_needed();
         Ok(lib)
+    }
+
+    /// Best-effort disposable snapshot write (`items-cache.json`) when all items are clean.
+    fn refresh_items_cache_if_needed(&mut self) {
+        if !self.cache_dirty || !self.dirty.is_empty() || !self.unreadable.is_empty() {
+            return;
+        }
+        let entries: Vec<CachedItemEntry> = self
+            .items
+            .values()
+            .filter_map(|it| {
+                let (mtime_ns, len) = *self.meta_stamps.get(&it.id)?;
+                (mtime_ns > 0).then(|| CachedItemEntry { mtime_ns, len, item: it.clone() })
+            })
+            .collect();
+        if entries.len() == self.items.len() {
+            if let Ok(bytes) = serde_json::to_vec(&ItemsCache { version: ITEMS_CACHE_VERSION, entries }) {
+                if write_file(&self.root.join(ITEMS_CACHE_FILE), &bytes, false).is_ok() {
+                    self.cache_dirty = false;
+                }
+            }
+        }
     }
 
     pub fn name(&self) -> String {
@@ -487,7 +576,12 @@ impl Library {
     }
 
     pub fn insert_item(&mut self, item: Item) {
+        let meta_path = item_dir(&self.root, &item.id).join(META_FILE);
+        if let Ok(m) = fs::metadata(&meta_path).ok().filter(fs::Metadata::is_file).ok_or(()) {
+            self.meta_stamps.insert(item.id.clone(), file_stamp(&m));
+        }
         self.items.insert(item.id.clone(), item);
+        self.cache_dirty = true;
         self.changed_since_backup = true;
         self.revision += 1;
     }
@@ -792,8 +886,15 @@ impl Library {
         let mut failed: Vec<(String, anyhow::Error)> = Vec::new();
         for id in std::mem::take(&mut self.dirty) {
             if let Some(item) = self.items.get(&id) {
-                if let Err(e) = write_json(&item_dir(&self.root, &id).join(META_FILE), item) {
-                    failed.push((id, e));
+                let meta_path = item_dir(&self.root, &id).join(META_FILE);
+                match write_json(&meta_path, item) {
+                    Ok(()) => {
+                        if let Ok(m) = fs::metadata(&meta_path) {
+                            self.meta_stamps.insert(id, file_stamp(&m));
+                        }
+                        self.cache_dirty = true;
+                    }
+                    Err(e) => failed.push((id, e)),
                 }
             }
         }
@@ -807,6 +908,7 @@ impl Library {
             }
         }
         if failed.is_empty() && meta_error.is_none() {
+            self.refresh_items_cache_if_needed();
             return Ok(());
         }
         let mut parts = Vec::new();
@@ -907,7 +1009,11 @@ impl Library {
             }
             self.dirty.remove(id);
             self.missing.remove(id);
+            if self.meta_stamps.remove(id).is_some() {
+                self.cache_dirty = true;
+            }
         }
+        self.refresh_items_cache_if_needed();
         failed
     }
 
@@ -1558,6 +1664,55 @@ mod tests {
         let custom_id = reopened.add_smart_folder("自訂群組", SavedFilter::default(), None, true);
         assert!(!reopened.smart_folder(&custom_id).unwrap().collapsed);
         drop(reopened);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn items_cache_accelerates_reopen_and_detects_edits_deletes_and_corruption() {
+        let root = std::env::temp_dir().join(format!("orangelink-itemscache-{}", new_id()));
+        let mut lib = Library::create(&root).unwrap();
+        for (id, name) in [("a", "Alpha"), ("b", "Beta")] {
+            let it: Item = serde_json::from_value(serde_json::json!({
+                "id": id, "name": name, "file_name": format!("{id}.png"), "ext": "png",
+                "kind": "image", "size": 10, "width": 100, "height": 100, "added_at": 0, "modified_at": 0
+            }))
+            .unwrap();
+            fs::create_dir_all(item_dir(&root, id)).unwrap();
+            lib.insert_item(it);
+            lib.touch(id);
+        }
+        lib.flush().unwrap();
+        assert!(root.join(ITEMS_CACHE_FILE).is_file(), "flush writes items-cache.json");
+        drop(lib);
+
+        // 1. Clean reopen hits items-cache.json and loads both items.
+        let reopened = Library::open(&root).unwrap();
+        assert_eq!(reopened.items.len(), 2);
+        assert_eq!(reopened.items["a"].name, "Alpha");
+        drop(reopened);
+
+        // 2. External edit to `a`'s metadata.json invalidates its cache entry and picks up the new name.
+        let a_meta = item_dir(&root, "a").join(META_FILE);
+        let mut a_val: serde_json::Value = serde_json::from_slice(&fs::read(&a_meta).unwrap()).unwrap();
+        a_val["name"] = serde_json::json!("Alpha Edited Externally");
+        fs::write(&a_meta, serde_json::to_vec_pretty(&a_val).unwrap()).unwrap();
+        let reopened2 = Library::open(&root).unwrap();
+        assert_eq!(reopened2.items["a"].name, "Alpha Edited Externally");
+        drop(reopened2);
+
+        // 3. Corrupted `items-cache.json` falls back cleanly to `.info/metadata.json`.
+        fs::write(root.join(ITEMS_CACHE_FILE), b"{ not valid json").unwrap();
+        let reopened3 = Library::open(&root).unwrap();
+        assert_eq!(reopened3.items.len(), 2);
+        drop(reopened3);
+
+        // 4. Damaged `b/metadata.json` is still caught as unreadable despite an existing cache.
+        fs::write(item_dir(&root, "b").join(META_FILE), b"{ broken").unwrap();
+        let reopened4 = Library::open(&root).unwrap();
+        assert_eq!(reopened4.items.len(), 1);
+        assert_eq!(reopened4.unreadable.len(), 1);
+        assert_eq!(reopened4.unreadable[0].id, "b");
+        drop(reopened4);
         let _ = fs::remove_dir_all(&root);
     }
 }

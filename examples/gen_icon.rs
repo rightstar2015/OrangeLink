@@ -1,4 +1,5 @@
-//! Regenerates `assets/orangelink.ico` and `assets/icon.png` from `src/icon.rs`:
+//! Regenerates `assets/orangelink.ico`, `assets/icon.png`, and the browser
+//! extension icons (`extension/icon48.png`, `extension/icon128.png`) from `src/icon.rs`:
 //! `cargo run --example gen_icon`
 
 #[path = "../src/icon.rs"]
@@ -18,5 +19,9 @@ fn main() {
         .collect();
     let file = std::fs::File::create("assets/orangelink.ico").unwrap();
     IcoEncoder::new(file).encode_images(&frames).unwrap();
-    println!("wrote assets/orangelink.ico and assets/icon.png");
+    if std::path::Path::new("extension").is_dir() {
+        icon::render(48).save("extension/icon48.png").unwrap();
+        icon::render(128).save("extension/icon128.png").unwrap();
+    }
+    println!("wrote assets/orangelink.ico, assets/icon.png, and extension icons");
 }

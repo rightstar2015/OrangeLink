@@ -1,20 +1,24 @@
 //! Small frames shown while hovering the progress bar. Frames are grabbed by FFmpeg one
-//! at a time on a background thread, at fixed steps, and kept for the item on screen.
+//! at a time on a background thread using direct `rawvideo` RGBA pipes (avoiding PNG
+//! encode/decode overhead), and any in-flight FFmpeg process is cancelled immediately
+//! when the preview closes or switches items.
 
 use super::{state, App, Reply};
 use eframe::egui;
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    process::Stdio,
-    sync::mpsc::{channel, Receiver},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc::{channel, Receiver},
+        Arc,
+    },
 };
 
 /// Frames kept per item; the earliest grabbed go first.
 const MAX_FRAMES: usize = 400;
 const WIDTH: u32 = 200;
 
-#[derive(Default)]
 pub struct Scrub {
     id: String,
     frames: HashMap<u32, egui::TextureHandle>,
@@ -23,11 +27,34 @@ pub struct Scrub {
     pending: Option<(u32, Receiver<Option<egui::ColorImage>>)>,
     /// The step under the pointer most recently, fetched once the current grab is done.
     wanted: Option<u32>,
+    /// Kills any in-flight FFmpeg grab when the preview closes or switches items.
+    cancel: Arc<AtomicBool>,
+}
+
+impl Default for Scrub {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            frames: HashMap::new(),
+            failed: HashSet::new(),
+            order: Vec::new(),
+            pending: None,
+            wanted: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl Scrub {
     pub fn clear(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
         *self = Self::default();
+    }
+}
+
+impl Drop for Scrub {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
@@ -43,16 +70,45 @@ fn grab_time(step: u32, duration: f64) -> f64 {
     if duration > 0.5 { t.min(duration - 0.25) } else { t.min(duration.max(0.0)) }
 }
 
-fn grab(ffmpeg_dir: &Path, input: &Path, t: f64) -> Option<egui::ColorImage> {
+fn scaled_even_height(w: u32, h: u32) -> Option<u32> {
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((((h as f64 * WIDTH as f64 / w as f64) / 2.0).round() as u32 * 2).clamp(2, 2000))
+}
+
+fn grab(ffmpeg_dir: &Path, input: &Path, dims: (u32, u32), t: f64, cancel: &AtomicBool) -> Option<egui::ColorImage> {
+    if let Some(h) = scaled_even_height(dims.0, dims.1) {
+        let mut cmd = crate::process::hidden(ffmpeg_dir.join("ffmpeg"));
+        cmd.args(["-v", "error", "-ss", &format!("{t:.2}"), "-i"])
+            .arg(input)
+            .args([
+                "-an",
+                "-frames:v",
+                "1",
+                "-vf",
+                &format!("scale={WIDTH}:{h}"),
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgba",
+                "-",
+            ]);
+        let out = crate::process::raw_output_or_cancel(&mut cmd, cancel)
+            .ok()?
+            .filter(|o| o.status.success())?;
+        let expected = (WIDTH as usize) * (h as usize) * 4;
+        if out.stdout.len() == expected {
+            return Some(egui::ColorImage::from_rgba_unmultiplied([WIDTH as usize, h as usize], &out.stdout));
+        }
+    }
+    // Fallback when item dimensions are unknown: uncompressed BMP avoids slow PNG deflate.
     let mut cmd = crate::process::hidden(ffmpeg_dir.join("ffmpeg"));
-    let out = cmd
-        .args(["-v", "error", "-ss", &format!("{t:.2}"), "-i"])
+    cmd.args(["-v", "error", "-ss", &format!("{t:.2}"), "-i"])
         .arg(input)
-        .args(["-frames:v", "1", "-vf", &format!("scale={WIDTH}:-2"), "-f", "image2pipe", "-vcodec", "png", "-"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
+        .args(["-an", "-frames:v", "1", "-vf", &format!("scale={WIDTH}:-2"), "-f", "image2pipe", "-vcodec", "bmp", "-"]);
+    let out = crate::process::raw_output_or_cancel(&mut cmd, cancel)
+        .ok()?
         .filter(|o| o.status.success())?;
     let img = image::load_from_memory(&out.stdout).ok()?.to_rgba8();
     Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
@@ -62,7 +118,8 @@ impl App {
     /// The frame near `t` of the item in the preview, if grabbed already; asks for it if not.
     pub fn scrub_frame(&mut self, id: &str, t: f64, duration: f64) -> Option<(egui::TextureId, egui::Vec2)> {
         if self.scrub.id != id {
-            self.scrub = Scrub { id: id.to_string(), ..Default::default() };
+            self.scrub.clear();
+            self.scrub.id = id.to_string();
         }
         let step = (t.max(0.0) / step_secs(duration)) as u32;
         if let Some(tex) = self.scrub.frames.get(&step) {
@@ -85,11 +142,13 @@ impl App {
         let (Some(lib), Some(ff)) = (&self.lib, self.ffmpeg_dir.clone()) else { return };
         let Some(it) = lib.items.get(&self.scrub.id) else { return };
         let input: PathBuf = lib.file_path(it);
+        let dims = (it.width, it.height);
         let t = grab_time(step, duration);
+        let cancel = self.scrub.cancel.clone();
         let (tx, rx) = channel();
         let ctx = self.egui_ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(grab(&ff, &input, t));
+            let _ = tx.send(grab(&ff, &input, dims, t, &cancel));
             ctx.request_repaint();
         });
         self.scrub.pending = Some((step, rx));
@@ -104,6 +163,9 @@ impl App {
         };
         let step = *step;
         self.scrub.pending = None;
+        if self.scrub.cancel.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(img) = frame {
             let tex = self.egui_ctx.load_texture(format!("scrub-{step}"), img, egui::TextureOptions::LINEAR);
             self.scrub.frames.insert(step, tex);
@@ -127,7 +189,6 @@ mod tests {
 
     #[test]
     fn the_last_frame_is_taken_inside_a_short_clip() {
-        // 4.5 s, hovering at 4.2 s: step 2 used to ask for 5.0 s.
         assert!(grab_time(2, 4.5) < 4.5);
         assert_eq!(grab_time(0, 60.0), 1.0);
         assert!(grab_time(0, 0.3) <= 0.3);
@@ -140,8 +201,8 @@ mod tests {
     }
 
     #[test]
-    fn grabs_a_small_frame() {
-        let Some(ff) = crate::media::ffmpeg_for_test("grabs_a_small_frame") else { return };
+    fn grabs_a_small_frame_via_rawvideo_and_respects_cancel() {
+        let Some(ff) = crate::media::ffmpeg_for_test("grabs_a_small_frame_via_rawvideo_and_respects_cancel") else { return };
         let dir = std::env::temp_dir().join(format!("orangelink-scrub-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
         let clip = dir.join("c.mp4");
@@ -152,9 +213,19 @@ mod tests {
             .unwrap()
             .success();
         assert!(ok);
-        let img = grab(&ff, &clip, 1.5).unwrap();
+
+        let active = AtomicBool::new(false);
+        let img = grab(&ff, &clip, (640, 360), 1.5, &active).unwrap();
         assert_eq!(img.size, [200, 112]);
-        assert!(grab(&ff, &dir.join("missing.mp4"), 1.0).is_none());
+
+        // Fallback path when dimensions are unknown (0, 0).
+        let fallback_img = grab(&ff, &clip, (0, 0), 1.5, &active).unwrap();
+        assert_eq!(fallback_img.size, [200, 112]);
+
+        // Pre-cancelled grab never spawns or returns a frame.
+        let cancelled = AtomicBool::new(true);
+        assert!(grab(&ff, &clip, (640, 360), 1.5, &cancelled).is_none());
+        assert!(grab(&ff, &dir.join("missing.mp4"), (640, 360), 1.0, &active).is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -60,6 +60,8 @@ pub struct MfPlayer {
     engine: Option<thread::JoinHandle<()>>,
     state: Arc<Mutex<State>>,
     frames: Receiver<Frame>,
+    /// Returns consumed `Vec<u8>` buffers to the engine thread to avoid multi-MB allocations every frame.
+    recycle_tx: SyncSender<Vec<u8>>,
     /// Commands sent so far; the state is current once it has applied them all.
     sent: u64,
     /// The last seek command; frames drawn before it are stale.
@@ -88,14 +90,23 @@ impl MfPlayer {
     fn open_tracked(path: &std::path::Path, duration: f64, video: bool, max_width: u32, volume: f32, finished: Arc<AtomicBool>) -> Self {
         let (commands, rx) = mpsc::channel();
         let (frame_tx, frames) = mpsc::sync_channel(2);
+        let (recycle_tx, recycle_rx) = mpsc::sync_channel(4);
         let state = Arc::new(Mutex::new(State { duration, ..Default::default() }));
         let shared = state.clone();
         let path = path.to_path_buf();
         let engine = thread::spawn(move || {
-            run(&path, video, max_width, volume, rx, &shared, frame_tx);
+            run(&path, video, max_width, volume, rx, &shared, (frame_tx, recycle_rx));
             finished.store(true, Ordering::SeqCst);
         });
-        Self { commands: Some(commands), engine: Some(engine), state, frames, sent: 0, last_seek: 0, last_rough: None, expect: 0.0, expect_since: None, playing: false, duration, rate: 1.0 }
+        Self { commands: Some(commands), engine: Some(engine), state, frames, recycle_tx, sent: 0, last_seek: 0, last_rough: None, expect: 0.0, expect_since: None, playing: false, duration, rate: 1.0 }
+    }
+
+    /// Returns a used RGBA buffer back to the engine's pool.
+    pub fn recycle(&self, mut rgba: Vec<u8>) {
+        if rgba.capacity() > 0 && rgba.capacity() <= 64 << 20 {
+            rgba.clear();
+            let _ = self.recycle_tx.try_send(rgba);
+        }
     }
 
     fn send(&mut self, cmd: Cmd) {
@@ -189,7 +200,16 @@ impl MfPlayer {
 
     /// The newest frame, a failure, the length once known; and notices the end.
     pub fn poll(&mut self) -> (Option<Frame>, Option<String>, Option<f64>) {
-        let frame = self.frames.try_iter().filter(|f| f.seek >= self.last_seek).last();
+        let mut frame: Option<Frame> = None;
+        for f in self.frames.try_iter() {
+            if f.seek >= self.last_seek {
+                if let Some(prev) = frame.replace(f) {
+                    self.recycle(prev.rgba);
+                }
+            } else {
+                self.recycle(f.rgba);
+            }
+        }
         let (error, duration, ended) = {
             let mut s = crate::lock(&self.state);
             (s.error.take(), (s.duration > 0.0).then_some(s.duration), s.ended && s.applied >= self.sent)
@@ -257,7 +277,7 @@ fn run(
     volume: f32,
     commands: Receiver<(u64, Cmd)>,
     state: &Mutex<State>,
-    frames: SyncSender<Frame>,
+    (frames, recycle_rx): (SyncSender<Frame>, Receiver<Vec<u8>>),
 ) {
     let fail = |msg: String| crate::lock(state).error = Some(msg);
     // Left last, after MFShutdown: a thread still in the apartment at exit had COM
@@ -273,7 +293,7 @@ fn run(
     }
     match Engine::open(path, volume) {
         Ok(mut engine) => {
-            if let Err(e) = engine.run(video, max_width, &commands, state, &frames) {
+            if let Err(e) = engine.run(video, max_width, &commands, state, &frames, &recycle_rx) {
                 fail(e);
             }
             // SAFETY: the engine was made on this thread and is not used after this.
@@ -350,12 +370,16 @@ impl Engine {
         commands: &Receiver<(u64, Cmd)>,
         state: &Mutex<State>,
         frames: &SyncSender<Frame>,
+        recycle_rx: &Receiver<Vec<u8>>,
     ) -> Result<(), String> {
         // Another reference to the engine, so `grab` can borrow `self`.
         let e = &self.engine.clone();
         let mut applied = 0;
         // Seeks wait for the length to be known; the engine refuses them before.
         let mut seek_to: Option<(u64, f64, bool)> = None;
+        // Deferred Play/Pause so a Seek arriving right before Play lands first.
+        let mut pending_play: Option<bool> = None;
+        let mut desired_rate = 1.0_f64;
         // The last seek handed to the engine.
         let mut sought = 0;
         // When it was handed over, and the last seek whose frame has gone out.
@@ -364,32 +388,40 @@ impl Engine {
         let mut last_frame = i64::MIN;
         let opened = Instant::now();
         loop {
-            match commands.recv_timeout(Duration::from_millis(8)) {
-                Ok((n, cmd)) => {
-                    applied = n;
-                    // SAFETY: method calls on the engine this thread made and owns.
-                    unsafe {
-                        match cmd {
-                            Cmd::Play => {
-                                if e.IsEnded().as_bool() {
-                                    let _ = e.SetCurrentTime(0.0);
-                                }
-                                let _ = e.Play();
-                            }
-                            Cmd::Pause => {
-                                let _ = e.Pause();
-                            }
-                            Cmd::Seek(t, rough) => seek_to = Some((n, t, rough)),
-                            Cmd::Volume(v) => {
-                                let _ = e.SetVolume(v as f64);
-                            }
-                            Cmd::Rate(r) => {
-                                let _ = e.SetPlaybackRate(r);
-                            }
+            let mut handle_cmd = |(n, cmd): (u64, Cmd)| {
+                applied = n;
+                // SAFETY: method calls on the engine this thread made and owns.
+                unsafe {
+                    match cmd {
+                        Cmd::Play => pending_play = Some(true),
+                        Cmd::Pause => {
+                            pending_play = None;
+                            let _ = e.Pause();
+                        }
+                        Cmd::Seek(t, rough) => seek_to = Some((n, t, rough)),
+                        Cmd::Volume(v) => {
+                            let _ = e.SetVolume(v as f64);
+                        }
+                        Cmd::Rate(r) => {
+                            desired_rate = r;
+                            let _ = e.SetDefaultPlaybackRate(r);
+                            let _ = e.SetPlaybackRate(r);
                         }
                     }
-                    // Take every waiting command before reading the state.
-                    continue;
+                }
+            };
+            match commands.recv_timeout(Duration::from_millis(8)) {
+                Ok(first) => {
+                    handle_cmd(first);
+                    // Drain waiting commands in one bounded batch and fall through to
+                    // `OnVideoStreamTick` so high-refresh timeline dragging never starves frames.
+                    for _ in 0..31 {
+                        match commands.try_recv() {
+                            Ok(next) => handle_cmd(next),
+                            Err(mpsc::TryRecvError::Empty) => break,
+                            Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                        }
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -439,6 +471,17 @@ impl Engine {
                     sought = n;
                     sought_at = Instant::now();
                 }
+                // Apply deferred Play after any initial/exact seek has been handed to the engine.
+                if pending_play == Some(true) && seek_to.is_none() {
+                    pending_play = None;
+                    if e.IsEnded().as_bool() {
+                        let _ = e.SetCurrentTime(0.0);
+                    }
+                    let _ = e.Play();
+                    if (desired_rate - 1.0).abs() > 1e-6 {
+                        let _ = e.SetPlaybackRate(desired_rate);
+                    }
+                }
                 // The engine presents frames when asked for the tick, so ask every
                 // time; but mid-seek it may still hold the frame from before.
                 if has_video {
@@ -447,7 +490,7 @@ impl Engine {
                         // tick; send that frame again so the UI stops waiting for one.
                         let landed_on_same = t == last_frame && shown < sought && sought_at.elapsed() > Duration::from_millis(120);
                         if (t != last_frame || landed_on_same) && !e.IsSeeking().as_bool() {
-                            if let Some(frame) = self.grab(max_width, sought) {
+                            if let Some(frame) = self.grab(max_width, sought, recycle_rx) {
                                 match frames.try_send(frame) {
                                     // A full queue: the UI is behind; try again next tick.
                                     Err(mpsc::TrySendError::Full(_)) => {}
@@ -480,8 +523,9 @@ impl Engine {
         }
     }
 
-    /// Draws the current frame no wider than `max_width` and reads it back.
-    fn grab(&mut self, max_width: u32, seek: u64) -> Option<Frame> {
+    /// Draws the current frame no wider than `max_width` and reads it back,
+    /// reusing a pooled buffer and auto-vectorized BGRA -> RGBA swizzling.
+    fn grab(&mut self, max_width: u32, seek: u64, recycle_rx: &Receiver<Vec<u8>>) -> Option<Frame> {
         let (mut w, mut h) = (0u32, 0u32);
         // SAFETY: writes two u32s we own.
         unsafe { self.engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)) }.ok()?;
@@ -501,12 +545,14 @@ impl Engine {
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context.Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped)).ok()?;
             let row = w as usize * 4;
-            let mut rgba = Vec::with_capacity(row * h as usize);
-            for y in 0..h as usize {
+            let total = row * h as usize;
+            let mut rgba = recycle_rx.try_recv().unwrap_or_else(|_| Vec::with_capacity(total));
+            rgba.resize(total, 0);
+            for (y, dst_row) in rgba.chunks_exact_mut(row).enumerate() {
                 // The mapped texture, valid until `Unmap`; rows are `RowPitch` apart.
-                let line = std::slice::from_raw_parts((mapped.pData as *const u8).add(y * mapped.RowPitch as usize), row);
-                for px in line.as_chunks::<4>().0 {
-                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                let src_row = std::slice::from_raw_parts((mapped.pData as *const u8).add(y * mapped.RowPitch as usize), row);
+                for (dst_px, src_px) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(src_row.as_chunks::<4>().0) {
+                    *dst_px = [src_px[2], src_px[1], src_px[0], 255];
                 }
             }
             self.context.Unmap(staging, 0);

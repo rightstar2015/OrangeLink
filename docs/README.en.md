@@ -51,9 +51,13 @@ Names, tags, notes, URLs and subtitle lines can all be searched, and conditions 
 
 ![On a video, press I to set the in point, O to set the out point, then press Enter to add a clip](images/clips.gif)
 
-### Livestream highlight candidates and Premiere XML
+### Livestream highlights, multi-track audio, ASS overlays & NLE bridge
 
-When previewing a livestream recording, chat activity (read from the `.live_chat.json` file with the same name as the video) and volume can be shown above the progress bar. Highlight candidates are created automatically around the peaks, and each one is marked with the reason it was chosen. Use ↑ ↓ to move between candidates, press Y to keep one or N to delete it. Selected clips can be exported as XML for Premiere Pro (experimental; full compatibility with every version is not guaranteed).
+- **Unified NLE Bridge**: Send assets and batch clips straight to **Premiere Pro** (one-click CEP panel install with `PlayerDebugMode` and ordered subclip insertion), **DaVinci Resolve** (FCP7 XML + Python auto-import), **After Effects** (`.jsx`), **CapCut / Jianying** (native `draft_content.json` draft with synced subtitle track), plus MCP `send_to_nle`.
+- **OBS Multi-Track & ASS Overlays**: Automatically detects multi-track recordings and lets you switch audio tracks on the timeline (linked to playback, Whisper transcription, and loudness analysis); includes 4 ASS subtitle style presets, styled `.ass` export, and translucent top-right live chat (`.live_chat.json`) ASS overlay burn-in/export.
+- **Audio Waveforms, Fonts & Creator Previews**: Dual-tone Peak/RMS waveform cards with dBFS/BPM badges, drag-to-mark range slicing with clipboard copy / native OLE drag-out; asynchronous system font browser with favorites and 6-way side-by-side comparison; animated GIF / WebP / APNG playback, `.cube` 3D LUT Before/After preview cards, SVG dimension parsing, always-on-top pinned reference windows (up to 8), and auto-categorize import rules.
+
+When previewing a livestream recording, chat activity (read from the `.live_chat.json` file with the same name as the video) and volume can be shown above the progress bar. Highlight candidates are created automatically around the peaks, and each one is marked with the reason it was chosen. Use ↑ ↓ to move between candidates, press Y to keep one or N to delete it.
 
 ### Similar and duplicate assets
 

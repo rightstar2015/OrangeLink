@@ -19,6 +19,7 @@ cargo test --locked -- library:: importer:: config:: app::integrity:: app::tests
 | W3 | 關閉、重新開啟資源庫之後,變更和垃圾桶狀態都還在 | `importer::tests::changes_survive_reopening_and_trash_round_trips`、`import_dedupes_and_survives_reopen` |
 | W4 | 測試不會讀寫使用者真實的 config 和 log(`config_path`、`log::dir` 在測試中指向別處) | `app::mcp_tools::fuzz_tests::every_tool_survives_bad_arguments` 會 drop 一個 `App`,drop 時會存 config |
 | W5 | 校對字幕時寫回字幕檔:先寫暫存檔、`sync_all`、再 rename;第一次修改前原檔保留成 `<名稱>.orig.<副檔名>`(位元組完全相同,包括 GBK／Big5);內容沒變就不寫 | `media::tests::edited_subtitles_are_saved_as_utf8_and_the_gbk_original_is_kept` |
+| W6 | `items-cache.json` 為純可拋棄式加速快取,每個項目皆以 `<id>.info/metadata.json` 的 `(mtime_ns, len)` 驗證,任何不一致或快取損毀皆自動回退重讀正本 `metadata.json` | `library::tests::items_cache_accelerates_reopen_and_detects_stale_or_corrupt_entries` |
 
 ## 損壞與復原
 
@@ -62,9 +63,9 @@ cargo test --locked -- library:: importer:: config:: app::integrity:: app::tests
 | A2 | 命令列的第一個參數不是資源庫時,不會在那裡建立資源庫:現有的檔案或資料夾會匯入,不存在的路徑或空資料夾會先詢問 | `app::tests::the_command_line_never_makes_a_library_unasked` |
 | A3 | AI(MCP)呼叫參數不合法而回傳錯誤時,資源庫完全不變;任何呼叫之後,名稱、標籤都不含控制字元或方向控制字元,長度也在上限內,評分在 0–5 | `app::mcp_tools::fuzz_tests::every_tool_survives_bad_arguments` |
 | A4 | AI 匯入不能指定整個磁碟、使用者資料夾或它們的上層,任何寫法都一樣(`..`、`\\?\`) | `app::mcp_tools::tests::ai_imports_of_whole_drives_or_home_are_refused`、`other_spellings_of_home_are_too_broad` |
+| A5 | 切換資源庫時,舊資源庫的背景工作結果會被捨棄,不會污染新開啟的資源庫 | `app::tests::switching_libraries_discards_background_results_from_the_previous_library` |
 
 ## 缺口(只有程式碼保證,沒有測試)
 
 - **library.json 和 config 在 rename 前會 `sync_all`**(`library.rs` 的 `write_json_durable`):斷電的情況沒辦法在測試裡重現,只能靠審查程式碼。
 - **程式當掉之後資源庫鎖會自動釋放**:是 Windows 在程序結束時釋放的。手動用 `Stop-Process -Force` 驗證過一次,沒有自動化測試。
-- **切換資源庫時,舊資源庫的背景工作結果不會寫進新的資源庫**:沒有測試。下次修改 `app.rs` 的切庫流程時,應該補上。

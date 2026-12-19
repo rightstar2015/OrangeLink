@@ -2,7 +2,7 @@
 //! it has stopped changing, so half-copied or still-downloading files are left alone.
 //! The periodic rescan in the app stays as a fallback for missed events.
 
-use crate::model::WatchFolder;
+use crate::model::{MediaKind, WatchFolder};
 use eframe::egui;
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use std::{
@@ -13,12 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Dangerous executable, script, shortcut, and disk-image extensions that watch folders
-/// must never silently auto-import.
-const DANGEROUS_EXTS: &[&str] = &[
-    "bat", "cmd", "com", "cpl", "dll", "exe", "hta", "img", "inf", "ins", "iso", "isp", "js", "jse", "lnk", "msc",
-    "msi", "msp", "mst", "pif", "ps1", "psm1", "reg", "scr", "sct", "shb", "sys", "url", "vb", "vbe", "vbs", "vhd",
-    "vhdx", "ws", "wsc", "wsf", "wsh",
+/// Known non-executable creator document/subtitle/LUT formats permitted in strict whitelist mode
+/// alongside all image, video, audio, and font formats.
+const WHITELIST_OTHER_EXTS: &[&str] = &[
+    "pdf", "svg", "psd", "ai", "eps", "srt", "vtt", "ass", "ssa", "lrc", "txt", "md", "cube", "3dl",
 ];
 
 fn lexical_clean(p: &Path) -> PathBuf {
@@ -52,9 +50,16 @@ fn norm_lower(p: &Path) -> String {
     stripped.trim_end_matches(['\\', '/']).to_lowercase()
 }
 
+/// Normalized case-insensitive containment check (resolves `..`, `\\?\`, and 8.3 short paths).
+pub fn path_is_within(child: &Path, root: &Path) -> bool {
+    let c = norm_lower(child);
+    let r = norm_lower(root);
+    c == r || c.starts_with(&format!("{r}\\")) || c.starts_with(&format!("{r}/"))
+}
+
 /// Validates that `candidate` is safe to register and monitor as a watch folder.
-/// Blocks drive roots, OS system directories, user home root, AppData, and any
-/// ancestor/descendant overlap with `library_root` (which would cause an infinite import loop).
+/// Blocks drive roots, OS system directories (via environment variables + standard paths),
+/// user home root, AppData, and any ancestor/descendant overlap with `library_root`.
 pub fn validate_watch_folder(candidate: &Path, library_root: &Path) -> Result<PathBuf, String> {
     let abs = crate::importer::dunce_abs(candidate).map_err(|_| t!("找不到指定的資料夾").to_string())?;
     if !abs.is_dir() {
@@ -67,20 +72,25 @@ pub fn validate_watch_folder(candidate: &Path, library_root: &Path) -> Result<Pa
     let norm = norm_lower(&abs);
     let lib_norm = norm_lower(library_root);
 
-    // Block library root itself, any folder inside the library, or any parent containing the library.
-    let same_or_inside = |a: &str, b: &str| a == b || a.starts_with(&format!("{b}\\")) || a.starts_with(&format!("{b}/"));
+    let same_or_inside = |a: &str, b: &str| !b.is_empty() && (a == b || a.starts_with(&format!("{b}\\")) || a.starts_with(&format!("{b}/")));
     if same_or_inside(&norm, &lib_norm) || same_or_inside(&lib_norm, &norm) {
         return Err(t!("不能監看資源庫本身或其上層／子資料夾，以免造成無限重複匯入").to_string());
     }
 
-    // Block OS system directories.
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let blocked_trees = [
-        PathBuf::from(&windir),
+    // Block OS system directories across non-C: installs as well as standard fallbacks.
+    let mut blocked_trees = vec![
+        PathBuf::from(r"C:\Windows"),
         PathBuf::from(r"C:\Program Files"),
         PathBuf::from(r"C:\Program Files (x86)"),
         PathBuf::from(r"C:\ProgramData"),
     ];
+    for key in ["SystemRoot", "windir", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"] {
+        if let Ok(val) = std::env::var(key) {
+            if !val.trim().is_empty() {
+                blocked_trees.push(PathBuf::from(val));
+            }
+        }
+    }
     for sys in &blocked_trees {
         let s = norm_lower(sys);
         if same_or_inside(&norm, &s) {
@@ -112,20 +122,35 @@ pub fn validate_watch_folder(candidate: &Path, library_root: &Path) -> Result<Pa
     Ok(abs)
 }
 
+/// Whether `path` has a recognized media, font, subtitle, document, or LUT extension.
+pub fn is_known_creator_asset(path: &Path) -> bool {
+    if crate::media::kind_of(path) != MediaKind::Other {
+        return true;
+    }
+    let ext = crate::media::ext_of(path);
+    crate::font_sample::is_any_font_ext(&ext) || WHITELIST_OTHER_EXTS.contains(&ext.as_str())
+}
+
 /// Returns true when `path` is safe to auto-import from `watch_root`:
-/// not junk, not a dangerous executable/script/disk-image extension, and does not
-/// escape `watch_root` via symlink or `..`.
-pub fn is_safe_watch_file(path: &Path, watch_root: &Path) -> bool {
+/// not junk, not a dangerous executable/script/disk-image extension, optionally
+/// restricted to known creator formats (`whitelist_only`), and stays inside `watch_root`.
+pub fn is_safe_watch_file_mode(path: &Path, watch_root: &Path, whitelist_only: bool) -> bool {
     if crate::media::is_junk(path) {
         return false;
     }
-    let ext = crate::media::ext_of(path);
-    if DANGEROUS_EXTS.contains(&ext.as_str()) {
+    let name = path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+    if crate::webclip::is_dangerous_executable_name(&name) {
         return false;
     }
-    let file_norm = norm_lower(path);
-    let root_norm = norm_lower(watch_root);
-    file_norm == root_norm || file_norm.starts_with(&format!("{root_norm}\\")) || file_norm.starts_with(&format!("{root_norm}/"))
+    if whitelist_only && !is_known_creator_asset(path) {
+        return false;
+    }
+    path_is_within(path, watch_root)
+}
+
+#[cfg(test)]
+pub fn is_safe_watch_file(path: &Path, watch_root: &Path) -> bool {
+    is_safe_watch_file_mode(path, watch_root, false)
 }
 
 /// How long a path must stay unchanged before it is imported.
@@ -136,13 +161,14 @@ const TICK: Duration = Duration::from_millis(500);
 pub struct Watcher {
     _watcher: notify::RecommendedWatcher,
     pub folders: Vec<WatchFolder>,
+    pub whitelist_only: bool,
     /// Settled paths, with whether their watch folder links instead of copying.
     pub rx: Receiver<(PathBuf, bool)>,
 }
 
 impl Watcher {
     /// Watches the folders that exist; None when the system refuses every one of them.
-    pub fn start(folders: Vec<WatchFolder>, ctx: egui::Context) -> Option<Self> {
+    pub fn start(folders: Vec<WatchFolder>, whitelist_only: bool, ctx: egui::Context) -> Option<Self> {
         let (event_tx, event_rx) = channel::<PathBuf>();
         let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             if let Ok(ev) = res {
@@ -161,19 +187,22 @@ impl Watcher {
         let (tx, rx) = channel();
         let roots = folders.clone();
         // Ends when the watcher is dropped, which drops the event sender.
-        thread::spawn(move || settle(&event_rx, &roots, &tx, &ctx));
-        Some(Self { _watcher: watcher, folders, rx })
+        thread::spawn(move || settle(&event_rx, &roots, whitelist_only, &tx, &ctx));
+        Some(Self { _watcher: watcher, folders, whitelist_only, rx })
     }
 }
 
 /// Hands each path from `events` to `tx` once it has stayed unchanged for QUIET,
 /// with whether its watch folder (in `roots`) links. Ends when `events` closes.
-fn settle(events: &Receiver<PathBuf>, roots: &[WatchFolder], tx: &Sender<(PathBuf, bool)>, ctx: &egui::Context) {
+fn settle(
+    events: &Receiver<PathBuf>,
+    roots: &[WatchFolder],
+    whitelist_only: bool,
+    tx: &Sender<(PathBuf, bool)>,
+    ctx: &egui::Context,
+) {
     // path -> (last change seen, size at that time)
     let mut pending: HashMap<PathBuf, (Instant, Option<u64>)> = HashMap::new();
-    // The waiting files are checked every TICK even while events keep coming:
-    // a recording being written sends them without pause, and waiting for a
-    // quiet moment held back every other file until it ended.
     let mut next_check = Instant::now() + TICK;
     loop {
         match events.recv_timeout(next_check.saturating_duration_since(Instant::now())) {
@@ -196,7 +225,6 @@ fn settle(events: &Receiver<PathBuf>, roots: &[WatchFolder], tx: &Sender<(PathBu
             }
             let Ok(meta) = std::fs::metadata(p) else { return false }; // gone again
             let now = (!meta.is_dir()).then_some(meta.len());
-            // A file must keep its size across two checks and be readable.
             if meta.is_dir() || (*size == now && std::fs::File::open(p).is_ok()) {
                 ready.push(p.clone());
                 return false;
@@ -205,9 +233,12 @@ fn settle(events: &Receiver<PathBuf>, roots: &[WatchFolder], tx: &Sender<(PathBu
             true
         });
         for p in ready {
-            let matched = roots.iter().filter(|w| p.starts_with(&w.path)).max_by_key(|w| w.path.as_os_str().len());
+            let matched = roots
+                .iter()
+                .filter(|w| path_is_within(&p, &w.path))
+                .max_by_key(|w| norm_lower(&w.path).len());
             if let Some(w) = matched {
-                if !is_safe_watch_file(&p, &w.path) {
+                if !is_safe_watch_file_mode(&p, &w.path, whitelist_only) {
                     crate::log::info("watch", format!("安全檢查略過檔案：{}", p.display()));
                     continue;
                 }
@@ -229,11 +260,15 @@ mod tests {
     fn a_file_is_handed_over_once_it_stops_growing() {
         let dir = std::env::temp_dir().join(format!("orangelink-watch-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let w = Watcher::start(vec![WatchFolder { path: dir.clone(), link: true, folder: None, tags: Vec::new() }], egui::Context::default()).unwrap();
+        let w = Watcher::start(
+            vec![WatchFolder { path: dir.clone(), link: true, folder: None, tags: Vec::new() }],
+            false,
+            egui::Context::default(),
+        )
+        .unwrap();
         let start = Instant::now();
         let file = dir.join("new.png");
         let mut f = std::fs::File::create(&file).unwrap();
-        // Still being written for a while: nothing yet.
         for _ in 0..6 {
             f.write_all(&[0u8; 1000]).unwrap();
             f.flush().unwrap();
@@ -260,9 +295,8 @@ mod tests {
         let (events, event_rx) = channel();
         let (tx, rx) = channel();
         let roots = vec![WatchFolder { path: dir.clone(), link: false, folder: None, tags: Vec::new() }];
-        let settler = thread::spawn(move || settle(&event_rx, &roots, &tx, &egui::Context::default()));
+        let settler = thread::spawn(move || settle(&event_rx, &roots, false, &tx, &egui::Context::default()));
         events.send(cover.clone()).unwrap();
-        // The recording changes every 100 ms, as OBS writes it, for the whole test.
         let start = Instant::now();
         let got = loop {
             events.send(recording.clone()).unwrap();
@@ -293,21 +327,42 @@ mod tests {
         assert!(validate_watch_folder(&base, &lib).is_err(), "ancestor of library must be blocked");
         assert!(validate_watch_folder(Path::new(r"C:\"), &lib).is_err(), "drive root must be blocked");
         assert!(validate_watch_folder(Path::new(r"C:\Windows"), &lib).is_err(), "Windows dir must be blocked");
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            let p = Path::new(&pf);
+            if p.is_dir() {
+                assert!(validate_watch_folder(p, &lib).is_err(), "ProgramFiles env dir must be blocked");
+            }
+        }
         assert!(validate_watch_folder(&safe, &lib).is_ok(), "sibling inbox folder should be allowed");
 
         let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn rejects_dangerous_executable_and_script_extensions() {
+    fn rejects_dangerous_executables_and_supports_creator_whitelist_mode() {
         let dir = std::env::temp_dir().join(format!("orangelink-watch-ext-{}", crate::model::new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        for bad in ["malware.exe", "run.bat", "script.ps1", "setup.msi", "link.lnk", "disk.iso", "drop.vbs"] {
+        for bad in [
+            "malware.exe",
+            "run.bat",
+            "script.ps1",
+            "setup.msi",
+            "link.lnk",
+            "disk.iso",
+            "drop.vbs",
+            "click.appref-ms",
+            "cfg.settingcontent-ms",
+            "archive.cab",
+            ".exe",
+        ] {
             assert!(!is_safe_watch_file(&dir.join(bad), &dir), "{bad} must be rejected");
         }
-        for ok in ["clip.mp4", "cover.png", "bgm.mp3", "font.ttf"] {
-            assert!(is_safe_watch_file(&dir.join(ok), &dir), "{ok} should be allowed");
+        for ok in ["clip.mp4", "cover.png", "bgm.mp3", "font.ttf", "grade.cube", "sub.srt"] {
+            assert!(is_safe_watch_file_mode(&dir.join(ok), &dir, true), "{ok} should pass whitelist");
         }
+        // Arbitrary unknown binary extension passes blacklist mode, rejected in strict whitelist mode.
+        assert!(is_safe_watch_file_mode(&dir.join("data.bin"), &dir, false));
+        assert!(!is_safe_watch_file_mode(&dir.join("data.bin"), &dir, true));
         assert!(!is_safe_watch_file(&dir.join("..").join("escape.png"), &dir), "traversal outside root must be rejected");
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,6 +1,6 @@
 # 交接文件（給接手開發的 AI 環境或人）
 
-寫於 2026-12-14，對應版本 **v0.3.0**（及 `feat/v0.4-improvements` 分支）。這份文件只講「接手要知道的事」，細節都連到 repo 內既有文件，不重複內容。
+寫於 2026-12-20，對應版本 **v0.5.0+**（`main` 分支）。這份文件只講「接手要知道的事」，細節都連到 repo 內既有文件，不重複內容。
 
 ## 1. 專案是什麼
 
@@ -53,31 +53,19 @@ OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 **Windows 素
 
 ## 5. 目前狀態
 
-- 最新發布版本 **v0.3.0**（`main`）：已完成 4 項 QA UI 小改、5 款深淺主題系統（含即時預覽卡片）、介面密度、8 項 UI/UX 全面改版。
-- **`feat/v0.4-improvements` 分支已完成**：
-  - 修復 CI `audit`（`Cargo.lock` 更新 `serde_json` / `serde` / `pin-project-lite`）
-  - 擴充 `Ctrl+K` 指令列（主題、深淺、密度、檢視、極簡看圖、yt-dlp、快速鍵）
-  - 圖片預覽旋轉 90°／水平翻轉／透明底棋盤格
-  - 格狀／比例極簡看圖模式切換
-  - 篩選彈窗新增「畫面方向」與「自訂欄位」篩選
-  - 自訂主題強調色（含恢復預設）
-  - 燒入字幕於 9:16 裁切框內即時所見即所得預覽
-  - 多片段合併輸出（Jump-cut 精華片）
-  - 外部擴充套件 `render` 動作支援（自動匯入並關聯原片）與 MCP `list_extensions`、`run_extension`、`batch_update_items`
-  - 進階批次重新命名（`{date}`、`{w}x{h}`、`{ext}` 與尋找取代）
-  - 批次圖片轉檔／縮放匯出（WebP / JPG / PNG）與素材清冊匯出（CSV UTF-8 BOM / JSON）
+- **v0.5.0+（`main` 分支，Steps 1–10 全面審查與進化路線全數完成）**：
+  - **NLE 橋接全面升級**：修復 Premiere CEP／JSX 多片段時間軸倒序與重入問題、一鍵安裝 CEP 並啟用 `PlayerDebugMode`、統一 FCP7 XML `1000/1001` NTSC 精確幀率與 9:16 裁切、新增剪映／CapCut 原生草稿資料夾（含字幕軌）、DaVinci Resolve Python 匯入腳本、多選片段批次送軌與 MCP `send_to_nle`。
+  - **字體瀏覽器非同步化**：背景 `FontWorker`（LIFO 可見優先 + LRU 240 張紋理快取）、OpenType `name` 表與 `.ttc` 解析、★ 收藏與最多 6 款 ⚖ 並排試字。
+  - **靜音解耦、監看安全與自動分類**：獨立 `Config::muted`、49+ 危險副檔名與系統目錄防護、創作者媒體白名單模式、7 條件 `AutoImportRule` 自動分類引擎。
+  - **萬級素材效能與架構**：`items-cache.json` 可拋棄快取快照、`SearchIndex` 增量索引、`app.rs` 子模組拆分、切庫背景隔離回歸測試、Modal CJK IME Enter 修復。
+  - **播放器與縮圖即時取消**：`raw_output_or_cancel`、懸停縮圖 rawvideo 直出、MF 影格緩衝池回收、高更新率拖曳（BUG-03）與 Seek/Play 競態（BUG-20）修復。
+  - **音效波形、多音軌、ASS 樣式與聊天室彈幕**：雙色 Peak/RMS 波形卡含 dBFS/BPM、波形拖曳框選與剪出／OLE 拖曳出軌、OBS 多音軌偵測切換（連動播放／Whisper／音量分析）、4 款 ASS 動態樣式模板、直播聊天室 ASS 視覺疊加與匯出。
+  - **全格式與置頂參考小窗**：動態 WebP／APNG 多影格播放、`.cube` 3D LUT 調色對照卡、SVG 尺寸解析、📌 置頂參考圖浮動小窗（最多 8 張）。
+  - **五語同步**：1,717 個多語鍵 100% 同步（繁中／簡中／英／日／韓）。
 
-## 6. 尚未完成的事項
+## 6. 長期維護（選配）
 
-**E 批：需要使用者在 Windows 實機測試有感再做（目前擱置）**
-- BUG-03：`mf_player.rs` 收到指令就 `continue`（高更新率螢幕拖曳時間軸）。
-- BUG-20 的 MF 半邊：`Play` 在 `seek_to` 套用之前就執行。
-- BUG-11：`scrub::grab`／`show_still` 的子程序納管。
-- BUG-08 的 IME：Modal 在微軟注音組字時 Enter 實測。
-
-**長期維護（選配）**
-- 大型單檔拆分（`src/app.rs`、`src/ui/preview.rs`、`src/library.rs`）。
-- 未來升級 `eframe` 時連帶更新 `chrono`、`ttf-parser`、`paste` 等 unmaintained 警告套件與 GitHub Actions Node 版本。
+- 未來升級 `eframe` 時連帶更新 `chrono`、`ttf-parser`、`paste` 等相依套件。
 
 ## 7. 工作慣例
 

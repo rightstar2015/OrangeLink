@@ -36,15 +36,30 @@ impl App {
         let video = it.kind == MediaKind::Video;
         let vertical = preset.shape == crate::config::ExportShape::Vertical;
         let crop = (vertical && video).then(|| crop_9x16(it.width, it.height, c.crop_x.unwrap_or(0.5))).flatten();
-        // Burnt-in subtitles: the cues in the clip, written as a temporary .ass.
+        // Burnt-in subtitles and/or live-chat overlay: written as a single temporary .ass.
         let mut note = "";
         let mut subtitles = None;
-        if preset.subtitles && video && matches!(preset.shape, crate::config::ExportShape::Original | crate::config::ExportShape::Vertical) {
-            let cues = lib.find_subtitle(id).and_then(|p| media::read_text(&p, 16 << 20)).map(|t| media::parse_cues(&t)).unwrap_or_default();
+        if (preset.subtitles || preset.chat_overlay) && video && matches!(preset.shape, crate::config::ExportShape::Original | crate::config::ExportShape::Vertical) {
+            let cues = if preset.subtitles {
+                lib.find_subtitle(id).and_then(|p| media::read_text(&p, 16 << 20)).map(|t| media::parse_cues(&t)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let chat_msgs = if preset.chat_overlay {
+                it.chat_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| crate::ytdlp::chat_messages(&t)).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
             let res = if crop.is_some() || (vertical && preset.full_hd) { crate::export::SHORTS } else { (it.width, it.height) };
             let cfg = &self.config;
-            let style = crate::export::BurnStyle { font: cfg.burn_font.clone(), size: cfg.burn_size, margin: cfg.burn_margin, outline: cfg.burn_outline };
-            match crate::export::ass(&cues, c.start, c.end, res, &style) {
+            let style = crate::export::BurnStyle {
+                font: cfg.burn_font.clone(),
+                size: cfg.burn_size,
+                margin: cfg.burn_margin,
+                outline: cfg.burn_outline,
+                preset: cfg.burn_preset,
+            };
+            match crate::export::ass_with_chat(&cues, &chat_msgs, c.start, c.end, res, &style) {
                 Some(text) => {
                     let file = std::env::temp_dir().join(format!("orangelink-sub-{}.ass", crate::model::new_id()));
                     match std::fs::write(&file, text) {
@@ -52,8 +67,9 @@ impl App {
                         Err(e) => return self.toast(t!("無法寫入暫存字幕檔：{e}", e)),
                     }
                 }
-                None if cues.is_empty() => note = t!("（找不到字幕，輸出不含字幕的版本；可以先「產生字幕」）"),
-                None => note = t!("（這段沒有字幕）"),
+                None if preset.subtitles && cues.is_empty() && !preset.chat_overlay => note = t!("（找不到字幕，輸出不含字幕的版本；可以先「產生字幕」）"),
+                None if preset.subtitles => note = t!("（這段沒有字幕）"),
+                None => note = t!("（這段沒有聊天室訊息）"),
             }
         }
         let job = crate::export::Export {

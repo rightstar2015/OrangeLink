@@ -9,32 +9,20 @@ use std::cell::Cell;
 /// Server settings apply this long after the last change.
 const APPLY_AFTER: f64 = 0.5;
 
-const FLYING_TOILET_MANIFESTO: &str = "\
-《飛天馬桶教宣言》
-The Manifesto of the Church of the Flying Toilet
-
-一、創世與啟示
-我們堅信，宇宙的終極真理並非誕生於高聳的象牙塔，而是降臨在人類雙腿發麻、手機電量僅剩 7% 的那一刻。當靈感如洪水般湧現，卻沒有任何工具能承接它的重量時，聖座（The Porcelain Throne） 便掙脫了地心引力的束縛，化作潔白的流光升空。
-
-重力只是尚未修復的 Bug，而沖水聲，是宇宙最純粹的格式化音效。
-
-二、本教四大鐵律
-
-萬物皆可沖走，唯獨未存檔的進度不行。 凡是在算圖到 99% 時閃退者，其靈魂將直接進入高維度下水道接受淨化。
-
-拒絕無意義的混亂。 那些把桌面塞滿「新建資料夾 (14)」、「最終版_v2_真的最終版_改.mp4」的異端，終將在尋找素材的無盡輪迴中迷失自我。
-
-敬畏音量鍵。 凡在深夜預覽音效卻未調低音量、導致耳膜與靈魂同時升天者，皆視為已提前面見飛天馬桶尊者。
-
-雙腳離地，思緒起飛。 我們不問你為何點開這個按鈕，只問你今天帶薪上廁所的時間是否已達標。
-
-三、入教儀式
-恭喜你，既然你點開了這個毫無實際功能的「神秘小按鈕」，你的滑鼠游標就已經在不知不覺中完成了入教手續。本教不收香油錢、不辦實體法會，也不對任何因為笑出來而打翻飲料的鍵盤負責。
-
-願你的硬碟永遠不紅，願你的剪輯永遠不卡，願飛天馬桶的潔白羽翼永遠庇佑你的素材庫。
-
-「拉屎是肉體的釋放，飛翔是靈魂的歸宿。阿門，沖水。」
-—— 飛天馬桶教大祭司（兼本軟體不願具名的開發者）敬上";
+const FLYING_TOILET_MANIFESTO: &str = tk!("《飛天馬桶教宣言》\nThe Manifesto of the Church of the Flying Toilet\n\n\
+一、創世與啟示\n\
+我們堅信，宇宙的終極真理並非誕生於高聳的象牙塔，而是降臨在人類雙腿發麻、手機電量僅剩 7% 的那一刻。當靈感如洪水般湧現，卻沒有任何工具能承接它的重量時，聖座（The Porcelain Throne） 便掙脫了地心引力的束縛，化作潔白的流光升空。\n\n\
+重力只是尚未修復的 Bug，而沖水聲，是宇宙最純粹的格式化音效。\n\n\
+二、本教四大鐵律\n\n\
+萬物皆可沖走，唯獨未存檔的進度不行。 凡是在算圖到 99% 時閃退者，其靈魂將直接進入高維度下水道接受淨化。\n\n\
+拒絕無意義的混亂。 那些把桌面塞滿「新建資料夾 (14)」、「最終版_v2_真的最終版_改.mp4」的異端，終將在尋找素材的無盡輪迴中迷失自我。\n\n\
+敬畏音量鍵。 凡在深夜預覽音效卻未調低音量、導致耳膜與靈魂同時升天者，皆視為已提前面見飛天馬桶尊者。\n\n\
+雙腳離地，思緒起飛。 我們不問你為何點開這個按鈕，只問你今天帶薪上廁所的時間是否已達標。\n\n\
+三、入教儀式\n\
+恭喜你，既然你點開了這個毫無實際功能的「神秘小按鈕」，你的滑鼠游標就已經在不知不覺中完成了入教手續。本教不收香油錢、不辦實體法會，也不對任何因為笑出來而打翻飲料的鍵盤負責。\n\n\
+願你的硬碟永遠不紅，願你的剪輯永遠不卡，願飛天馬桶的潔白羽翼永遠庇佑你的素材庫。\n\n\
+「拉屎是肉體的釋放，飛翔是靈魂的歸宿。阿門，沖水。」\n\
+—— 飛天馬桶教大祭司（兼本軟體不願具名的開發者）敬上");
 
 /// The search box: a setting shows when its words contain what was typed. The
 /// first hit in a category prints the category's name above it.
@@ -367,12 +355,73 @@ impl App {
                 if f.show(ui, t!("在資料夾中匯入時 自動加入該資料夾")) {
                     ui.checkbox(&mut c.import_into_current_folder, t!("在資料夾中匯入時，自動加入該資料夾"));
                 }
-                if f.show(ui, t!("監看資料夾檢查間隔")) {
+                if f.show(ui, t!("監看資料夾檢查間隔 白名單 安全")) {
                     ui.horizontal(|ui| {
                         ui.label(t!("監看資料夾檢查間隔"));
                         ui.add(egui::Slider::new(&mut c.watch_interval_min, 0.5..=60.0).logarithmic(true).suffix(t!(" 分鐘")));
                         if ui.button(t!("管理監看資料夾…")).clicked() {
                             out.then = Some(Action::WatchFoldersDialog);
+                        }
+                    });
+                    ui.checkbox(
+                        &mut c.watch_media_whitelist,
+                        t!("監看資料夾只自動匯入已知媒體、字體、字幕、PDF 與 LUT 格式（白名單模式）"),
+                    );
+                }
+                if f.show(ui, t!("自動分類 匯入規則 自動標籤 資料夾 Shorts 音效 BGM")) {
+                    group(ui, t!("自動分類與標籤規則（匯入／監看／網頁擷取時自動套用）"));
+                    let mut remove_rule = None;
+                    for (ri, rule) in c.auto_rules.iter_mut().enumerate() {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.checkbox(&mut rule.enabled, "");
+                                egui::ComboBox::from_id_salt(("auto-rule-cond", ri))
+                                    .selected_text(rule.condition.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in crate::config::AutoRuleMatch::ALL {
+                                            ui.selectable_value(&mut rule.condition, m, m.label());
+                                        }
+                                    });
+                                if rule.condition.uses_seconds() {
+                                    ui.add(egui::DragValue::new(&mut rule.threshold_secs).range(0.5..=3600.0).suffix(t!(" 秒")));
+                                }
+                                if rule.condition.uses_pattern() {
+                                    ui.add(
+                                        TextEdit::singleline(&mut rule.pattern)
+                                            .hint_text(t!("關鍵字／網域／副檔名"))
+                                            .desired_width(140.0),
+                                    );
+                                }
+                                if ui.small_button("✖").on_hover_text(t!("刪除這條規則")).clicked() {
+                                    remove_rule = Some(ri);
+                                }
+                            });
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(t!("歸入資料夾")).small().weak());
+                                ui.add(
+                                    TextEdit::singleline(&mut rule.folder_name)
+                                        .hint_text(t!("選填，自動建立"))
+                                        .desired_width(120.0),
+                                );
+                                ui.label(RichText::new(t!("加上標籤")).small().weak());
+                                ui.add(
+                                    TextEdit::singleline(&mut rule.tags_text)
+                                        .hint_text(t!("例如 Shorts、音效"))
+                                        .desired_width(150.0),
+                                );
+                            });
+                        });
+                    }
+                    if let Some(i) = remove_rule {
+                        c.auto_rules.remove(i);
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t!("＋ 新增自動規則")).clicked() {
+                            c.auto_rules.push(crate::config::AutoImportRule::default());
+                        }
+                        if c.auto_rules.is_empty() && ui.button(t!("✨ 套用創作者常用規則（Shorts／音效／BGM／LUT）")).clicked() {
+                            c.auto_rules = crate::config::preset_auto_rules();
                         }
                     });
                 }
@@ -487,6 +536,29 @@ impl App {
                     ui.label(RichText::new(note).small().weak());
                 }
                 if f.show(ui, t!("燒入字幕 字型 字級 大小 描邊 位置 字幕")) {
+                    ui.horizontal(|ui| {
+                        ui.label(t!("樣式模板"));
+                        egui::ComboBox::from_id_salt("burn-preset")
+                            .selected_text(c.burn_preset.label())
+                            .show_ui(ui, |ui| {
+                                for p in crate::config::SubtitleStylePreset::ALL {
+                                    ui.selectable_value(&mut c.burn_preset, p, p.label());
+                                }
+                            });
+                        let (fg, bg) = match c.burn_preset {
+                            crate::config::SubtitleStylePreset::ClassicOutline => (Color32::WHITE, Color32::from_rgb(30, 30, 34)),
+                            crate::config::SubtitleStylePreset::BoxedPill => (Color32::WHITE, Color32::from_rgba_unmultiplied(16, 16, 20, 220)),
+                            crate::config::SubtitleStylePreset::VarietyPop => (Color32::from_rgb(255, 235, 56), Color32::from_rgb(24, 24, 28)),
+                            crate::config::SubtitleStylePreset::CleanCyan => (Color32::from_rgb(216, 246, 255), Color32::from_rgb(14, 36, 56)),
+                        };
+                        egui::Frame::none()
+                            .fill(bg)
+                            .rounding(4.0)
+                            .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Aa 字幕預覽").strong().color(fg));
+                            });
+                    });
                     ui.horizontal(|ui| {
                         ui.label(t!("燒入字幕的字型"));
                         ui.add(TextEdit::singleline(&mut c.burn_font).desired_width(180.0)).on_hover_text(t!("Windows 已安裝的字型名稱，例如 Microsoft JhengHei、Noto Sans TC"));
@@ -754,10 +826,13 @@ impl App {
                             });
                     });
                     ui.horizontal_wrapped(|ui| {
+                        if ui.button(t!("一鍵安裝 Premiere Pro CEP 面板")).on_hover_text(t!("自動安裝到 Adobe CEP 擴充目錄並啟用 PlayerDebugMode（免手動改登錄檔）")).clicked() {
+                            out.then = Some(Action::AutoInstallPremiereCep);
+                        }
                         if ui.button(t!("產生並開啟 Premiere Pro CEP 面板")).on_hover_text(t!("建立 com.orangelink.nlebridge 擴充資料夾與安裝說明，複製到 Adobe CEP 即可直接插入時間軸")).clicked() {
                             out.then = Some(Action::InstallPremiereCep);
                         }
-                        if ui.button(t!("開啟橋接佇列資料夾")).on_hover_text(t!("檢視 NLE 橋接的 inbox（JSON 指令）與 outbox（JSX／XML）")).clicked() {
+                        if ui.button(t!("開啟橋接佇列資料夾")).on_hover_text(t!("檢視 NLE 橋接的 inbox（JSON 指令）與 outbox（JSX／XML／剪映草稿）")).clicked() {
                             out.then = Some(Action::OpenNleBridgeFolder);
                         }
                     });
@@ -908,7 +983,7 @@ impl App {
                     ui.add_space(12.0);
                     ui.separator();
                     ui.add_space(8.0);
-                    if ui.button("神秘小按鈕").clicked() {
+                    if ui.button(t!("神秘小按鈕")).clicked() {
                         self.mystery_open = !self.mystery_open;
                     }
                     if self.mystery_open {
@@ -920,10 +995,10 @@ impl App {
                             .inner_margin(12.0)
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.add(egui::Label::new(FLYING_TOILET_MANIFESTO).wrap());
+                                ui.add(egui::Label::new(crate::i18n::tr(FLYING_TOILET_MANIFESTO)).wrap());
                                 ui.add_space(10.0);
                                 ui.horizontal(|ui| {
-                                    if ui.button("正式入教").clicked() {
+                                    if ui.button(t!("正式入教")).clicked() {
                                         self.mystery_joined = true;
                                     }
                                     if self.mystery_joined {
@@ -1071,6 +1146,7 @@ fn export_presets_ui(ui: &mut Ui, presets: &mut Vec<crate::config::ExportPreset>
             }
             if matches!(p.shape, ExportShape::Original | ExportShape::Vertical) {
                 ui.checkbox(&mut p.subtitles, t!("燒入字幕")).on_hover_text(t!("把影片的字幕（Whisper 產生的或同名 .srt）中落在片段裡的句子畫進畫面；樣式在上面「燒入字幕」調整"));
+                ui.checkbox(&mut p.chat_overlay, t!("疊加直播聊天室彈幕")).on_hover_text(t!("把同資料夾 .live_chat.json 落在片段內的訊息以半透明框疊加在畫面右上角"));
             }
             ui.horizontal(|ui| {
                 ui.label(t!("存到"));

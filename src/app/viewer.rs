@@ -76,7 +76,8 @@ impl App {
         }
         self.viewer_loading = None;
         self.request_full(&id);
-        self.player = self.make_player(&id, crate::player::VIEWER_MAX_WIDTH, self.config.volume);
+        self.player = self.make_player(&id, crate::player::VIEWER_MAX_WIDTH, self.config.effective_volume());
+        self.probe_viewer_audio_tracks(&id);
         self.load_subtitles(&id);
         self.load_signals(&id);
         self.open_pdf(&id);
@@ -100,6 +101,39 @@ impl App {
                     p.seek(subs.cues[i].start);
                 }
             }
+        }
+    }
+
+    /// Probes the item's audio streams on a background thread so OBS multi-track
+    /// recordings can switch audio tracks without blocking the UI thread.
+    fn probe_viewer_audio_tracks(&mut self, id: &str) {
+        self.audio_track = 0;
+        self.audio_tracks.clear();
+        self.audio_tracks_rx = None;
+        let (Some(lib), Some(ff)) = (&self.lib, self.ffmpeg_dir.clone()) else { return };
+        let Some(it) = lib.items.get(id).filter(|i| matches!(i.kind, MediaKind::Video | MediaKind::Audio)) else { return };
+        let path = lib.file_path(it);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::media::probe_audio_tracks(&ff, &path));
+            ctx.request_repaint();
+        });
+        self.audio_tracks_rx = Some((id.to_string(), rx));
+    }
+
+    pub(super) fn poll_audio_tracks(&mut self) {
+        let Some((id, rx)) = &self.audio_tracks_rx else { return };
+        match state::poll(rx) {
+            Reply::Pending => {}
+            Reply::Done(tracks) => {
+                let id = id.clone();
+                self.audio_tracks_rx = None;
+                if self.viewer.as_ref().is_some_and(|v| v.id == id) {
+                    self.audio_tracks = tracks;
+                }
+            }
+            Reply::Lost => self.audio_tracks_rx = None,
         }
     }
 
@@ -170,17 +204,17 @@ impl App {
         let Some(lib) = &self.lib else { return };
         let Some(it) = lib.items.get(&id) else { return };
         let mut preview = HoverPreview { id: id.clone(), frames: Vec::new(), start: self.now, player: None, gif_rx: None };
-        if it.ext == "gif" {
+        if matches!(it.ext.as_str(), "gif" | "webp" | "png" | "apng") {
             let path = lib.file_path(it);
             let (tx, rx) = std::sync::mpsc::channel();
             let ctx2 = ctx.clone();
             std::thread::spawn(move || {
-                let _ = tx.send(crate::loader::load_gif_frames(&path, Some(360)));
+                let _ = tx.send(crate::loader::load_animation_frames(&path, Some(360)));
                 ctx2.request_repaint();
             });
             preview.gif_rx = Some(rx);
         } else if matches!(it.kind, MediaKind::Video | MediaKind::Audio) {
-            let volume = if self.config.hover_preview_sound { self.config.volume } else { 0.0 };
+            let volume = self.config.effective_hover_volume();
             preview.player = self.make_player(&id, crate::player::PREVIEW_MAX_WIDTH, volume);
         } else {
             return;
@@ -205,13 +239,13 @@ impl App {
     }
 
     pub fn apply_volume(&mut self) {
-        let v = self.config.volume;
+        let player_v = self.config.effective_volume();
         if let Some(p) = &mut self.player {
-            p.set_volume(v);
+            p.set_volume(player_v);
         }
-        let sound = self.config.hover_preview_sound;
+        let hover_v = self.config.effective_hover_volume();
         if let Some(p) = self.preview.as_mut().and_then(|p| p.player.as_mut()) {
-            p.set_volume(if sound { v } else { 0.0 });
+            p.set_volume(hover_v);
         }
     }
 

@@ -218,6 +218,38 @@ impl ExportShape {
     }
 }
 
+/// Visual template for burnt-in and exported ASS subtitles.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
+pub enum SubtitleStylePreset {
+    /// White text with crisp black outline (classic YouTube / Shorts).
+    #[default]
+    ClassicOutline,
+    /// White text inside a translucent dark pill box (`BorderStyle=3`).
+    BoxedPill,
+    /// Bright yellow bold text with thick dark outline (variety-show pop).
+    VarietyPop,
+    /// Clean cyan-tinted white text with dark navy outline.
+    CleanCyan,
+}
+
+impl SubtitleStylePreset {
+    pub const ALL: [SubtitleStylePreset; 4] = [
+        SubtitleStylePreset::ClassicOutline,
+        SubtitleStylePreset::BoxedPill,
+        SubtitleStylePreset::VarietyPop,
+        SubtitleStylePreset::CleanCyan,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SubtitleStylePreset::ClassicOutline => t!("經典白字黑邊"),
+            SubtitleStylePreset::BoxedPill => t!("半透明黑底膠囊"),
+            SubtitleStylePreset::VarietyPop => t!("綜藝亮黃粗邊"),
+            SubtitleStylePreset::CleanCyan => t!("清爽青白字"),
+        }
+    }
+}
+
 /// A named way to export clips, picked from the clip menu.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -234,11 +266,14 @@ pub struct ExportPreset {
     pub import: bool,
     /// Burn the item's subtitles into the picture (video, re-encoded).
     pub subtitles: bool,
+    /// Overlay live chat messages (`.live_chat.json`) as a translucent top-right ASS box.
+    #[serde(default)]
+    pub chat_overlay: bool,
 }
 
 impl Default for ExportPreset {
     fn default() -> Self {
-        Self { name: t!("新的預設組").into(), shape: ExportShape::Original, full_hd: true, loudnorm: false, folder: None, import: true, subtitles: false }
+        Self { name: t!("新的預設組").into(), shape: ExportShape::Original, full_hd: true, loudnorm: false, folder: None, import: true, subtitles: false, chat_overlay: false }
     }
 }
 
@@ -256,6 +291,169 @@ pub fn default_export_presets() -> Vec<ExportPreset> {
         ExportPreset { name: t!("Shorts 含字幕").into(), shape: ExportShape::Vertical, loudnorm: true, subtitles: true, ..Default::default() },
         ExportPreset { name: t!("快速剪下（不重新編碼）").into(), shape: ExportShape::Copy, ..Default::default() },
         ExportPreset { name: t!("只要音訊").into(), shape: ExportShape::AudioOnly, ..Default::default() },
+    ]
+}
+
+/// Condition kind for automatic tagging and folder routing on import.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AutoRuleMatch {
+    /// Portrait / 9:16 images or videos (`height > width`).
+    #[default]
+    VerticalMedia,
+    /// Landscape / 16:9 images or videos (`width > height`).
+    LandscapeMedia,
+    /// Short audio effects (`kind == Audio` and `duration < threshold_secs`).
+    ShortAudioSfx,
+    /// Longer music / BGM (`kind == Audio` and `duration >= threshold_secs`).
+    LongAudioBgm,
+    /// Source URL contains a domain/substring (case-insensitive, e.g. `pixiv`, `x.com`).
+    UrlDomain,
+    /// Item name or filename contains a keyword (case-insensitive).
+    NameContains,
+    /// Extension matches one of comma-separated values (e.g. `ttf,otf,ttc` or `cube`).
+    ExtensionIs,
+}
+
+impl AutoRuleMatch {
+    pub const ALL: [AutoRuleMatch; 7] = [
+        AutoRuleMatch::VerticalMedia,
+        AutoRuleMatch::LandscapeMedia,
+        AutoRuleMatch::ShortAudioSfx,
+        AutoRuleMatch::LongAudioBgm,
+        AutoRuleMatch::UrlDomain,
+        AutoRuleMatch::NameContains,
+        AutoRuleMatch::ExtensionIs,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoRuleMatch::VerticalMedia => t!("直式畫面（9:16／高 > 寬）"),
+            AutoRuleMatch::LandscapeMedia => t!("橫式畫面（寬 > 高）"),
+            AutoRuleMatch::ShortAudioSfx => t!("短音效（長度小於秒數）"),
+            AutoRuleMatch::LongAudioBgm => t!("長音訊／BGM（長度大於等於秒數）"),
+            AutoRuleMatch::UrlDomain => t!("來源網址包含"),
+            AutoRuleMatch::NameContains => t!("檔案名稱包含"),
+            AutoRuleMatch::ExtensionIs => t!("副檔名符合（逗號分隔）"),
+        }
+    }
+
+    pub fn uses_seconds(self) -> bool {
+        matches!(self, AutoRuleMatch::ShortAudioSfx | AutoRuleMatch::LongAudioBgm)
+    }
+
+    pub fn uses_pattern(self) -> bool {
+        matches!(self, AutoRuleMatch::UrlDomain | AutoRuleMatch::NameContains | AutoRuleMatch::ExtensionIs)
+    }
+}
+
+/// User-configurable rule applied automatically when items enter the library.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AutoImportRule {
+    pub enabled: bool,
+    pub condition: AutoRuleMatch,
+    pub pattern: String,
+    pub threshold_secs: f32,
+    /// Optional target library folder name (matched case-insensitively or created).
+    pub folder_name: String,
+    /// Comma / `、` separated tags to attach automatically.
+    pub tags_text: String,
+}
+
+impl Default for AutoImportRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            condition: AutoRuleMatch::VerticalMedia,
+            pattern: String::new(),
+            threshold_secs: 15.0,
+            folder_name: String::new(),
+            tags_text: "Shorts".into(),
+        }
+    }
+}
+
+impl AutoImportRule {
+    pub fn parsed_tags(&self) -> Vec<String> {
+        self.tags_text
+            .split([',', '，', '、'])
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn matches(&self, it: &crate::model::Item) -> bool {
+        if !self.enabled {
+            return false;
+        }
+        match self.condition {
+            AutoRuleMatch::VerticalMedia => it.width > 0 && it.height > it.width,
+            AutoRuleMatch::LandscapeMedia => it.height > 0 && it.width > it.height,
+            AutoRuleMatch::ShortAudioSfx => {
+                it.kind == crate::model::MediaKind::Audio
+                    && it.duration.is_some_and(|d| d > 0.0 && d < self.threshold_secs.max(0.5) as f64)
+            }
+            AutoRuleMatch::LongAudioBgm => {
+                it.kind == crate::model::MediaKind::Audio
+                    && it.duration.is_some_and(|d| d >= self.threshold_secs.max(1.0) as f64)
+            }
+            AutoRuleMatch::UrlDomain => {
+                let needle = self.pattern.trim().to_lowercase();
+                !needle.is_empty() && it.url.to_lowercase().contains(&needle)
+            }
+            AutoRuleMatch::NameContains => {
+                let needle = self.pattern.trim().to_lowercase();
+                !needle.is_empty()
+                    && (it.name.to_lowercase().contains(&needle) || it.file_name.to_lowercase().contains(&needle))
+            }
+            AutoRuleMatch::ExtensionIs => {
+                let item_ext = it.ext.trim().trim_start_matches('.').to_ascii_lowercase();
+                !item_ext.is_empty()
+                    && self
+                        .pattern
+                        .split([',', '，', '、', ' '])
+                        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
+                        .any(|e| !e.is_empty() && e == item_ext)
+            }
+        }
+    }
+}
+
+pub fn preset_auto_rules() -> Vec<AutoImportRule> {
+    vec![
+        AutoImportRule {
+            enabled: true,
+            condition: AutoRuleMatch::VerticalMedia,
+            pattern: String::new(),
+            threshold_secs: 15.0,
+            folder_name: String::new(),
+            tags_text: "Shorts".into(),
+        },
+        AutoImportRule {
+            enabled: true,
+            condition: AutoRuleMatch::ShortAudioSfx,
+            pattern: String::new(),
+            threshold_secs: 15.0,
+            folder_name: t!("音效").into(),
+            tags_text: t!("音效").into(),
+        },
+        AutoImportRule {
+            enabled: true,
+            condition: AutoRuleMatch::LongAudioBgm,
+            pattern: String::new(),
+            threshold_secs: 45.0,
+            folder_name: "BGM".into(),
+            tags_text: "BGM".into(),
+        },
+        AutoImportRule {
+            enabled: true,
+            condition: AutoRuleMatch::ExtensionIs,
+            pattern: "cube,3dl".into(),
+            threshold_secs: 15.0,
+            folder_name: "LUT".into(),
+            tags_text: "LUT".into(),
+        },
     ]
 }
 
@@ -315,6 +513,9 @@ pub struct Config {
 
     /// Playback volume 0..1 (viewer and hover previews).
     pub volume: f32,
+    /// Global mute toggle on the main toolbar (preserves `volume` and `hover_preview_sound`).
+    #[serde(default)]
+    pub muted: bool,
     /// Play GIF/video/audio when the cursor rests on an item.
     /// Searching looks through the whole library, not just the selected folder or tags.
     pub search_all: bool,
@@ -399,11 +600,13 @@ pub struct Config {
     pub premiere_vertical: bool,
     pub premiere_gap: f32,
     /// Burnt-in subtitles: font, size and distance from the bottom (% of the
-    /// height), outline (px at 1080 high).
+    /// height), outline (px at 1080 high), and visual preset.
     pub burn_font: String,
     pub burn_size: f32,
     pub burn_margin: f32,
     pub burn_outline: f32,
+    #[serde(default)]
+    pub burn_preset: SubtitleStylePreset,
     /// The search box's list: the last searches, and pinned ones.
     pub recent_searches: Vec<String>,
     pub pinned_searches: Vec<String>,
@@ -414,6 +617,15 @@ pub struct Config {
     pub nle_target: crate::nle::NleKind,
     /// How incoming clips are placed in the NLE (playhead, append, or bin only).
     pub nle_insert_mode: crate::nle::InsertMode,
+    /// Starred system/library font identifiers (`postscript` or `path#face`) in the font browser.
+    #[serde(default)]
+    pub favorite_fonts: Vec<String>,
+    /// When true, watch folders only auto-import known media, font, subtitle, PDF, and LUT formats.
+    #[serde(default)]
+    pub watch_media_whitelist: bool,
+    /// Automatic folder/tag rules applied to newly imported items.
+    #[serde(default)]
+    pub auto_rules: Vec<AutoImportRule>,
 
     /// Speech to subtitles: model name and language code.
     pub whisper_model: String,
@@ -459,11 +671,14 @@ impl Config {
                 self.skip_duplicates = d.skip_duplicates;
                 self.import_into_current_folder = d.import_into_current_folder;
                 self.watch_interval_min = d.watch_interval_min;
+                self.watch_media_whitelist = d.watch_media_whitelist;
+                self.auto_rules = d.auto_rules;
                 self.delete_linked_originals = d.delete_linked_originals;
                 self.originals_to_recycle_bin = d.originals_to_recycle_bin;
             }
             SettingsPage::Preview => {
                 self.volume = d.volume;
+                self.muted = d.muted;
                 self.media_dblclick_external = d.media_dblclick_external;
                 self.viewer_upscale = d.viewer_upscale;
                 self.hover_preview = d.hover_preview;
@@ -487,6 +702,7 @@ impl Config {
                 self.burn_size = d.burn_size;
                 self.burn_margin = d.burn_margin;
                 self.burn_outline = d.burn_outline;
+                self.burn_preset = d.burn_preset;
             }
             SettingsPage::ExternalApps => self.external_apps = d.external_apps,
             // The extensions the user added and trusted are not settings with a default.
@@ -594,6 +810,7 @@ impl Default for Config {
             slideshow_secs: 3.0,
             watch_interval_min: 1.0,
             volume: 0.8,
+            muted: false,
             search_all: false,
             hover_preview: true,
             hotkey_enabled: true,
@@ -638,6 +855,7 @@ impl Default for Config {
             burn_size: 4.0,
             burn_margin: 15.0,
             burn_outline: 3.0,
+            burn_preset: SubtitleStylePreset::ClassicOutline,
             recent_searches: Vec::new(),
             pinned_searches: Vec::new(),
             import_preview_min: 20,
@@ -646,6 +864,9 @@ impl Default for Config {
             last_export_preset: None,
             nle_target: crate::nle::NleKind::PremierePro,
             nle_insert_mode: crate::nle::InsertMode::AtPlayhead,
+            favorite_fonts: Vec::new(),
+            watch_media_whitelist: false,
+            auto_rules: Vec::new(),
             whisper_model: "small".into(),
             whisper_language: "auto".into(),
             unread_file: false,
@@ -781,6 +1002,16 @@ impl Config {
         self.recent.insert(0, lib.to_path_buf());
         self.recent.truncate(8);
     }
+
+    /// Effective viewer playback volume (`0.0` while globally muted).
+    pub fn effective_volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume.clamp(0.0, 1.0) }
+    }
+
+    /// Effective hover-preview volume (`0.0` when globally muted or hover sound is turned off).
+    pub fn effective_hover_volume(&self) -> f32 {
+        if self.muted || !self.hover_preview_sound { 0.0 } else { self.volume.clamp(0.0, 1.0) }
+    }
 }
 
 #[cfg(test)]
@@ -795,6 +1026,45 @@ mod tests {
         assert!(old.viewer_info);
         let hidden: Config = serde_json::from_str(r#"{"viewer_info": false}"#).unwrap();
         assert!(!hidden.viewer_info);
+    }
+
+    #[test]
+    fn global_mute_silences_both_players_without_losing_volume_or_hover_preference() {
+        let mut c = Config { volume: 0.75, muted: false, hover_preview_sound: false, ..Config::default() };
+        assert_eq!(c.effective_volume(), 0.75);
+        assert_eq!(c.effective_hover_volume(), 0.0, "hover sound preference stays off independently");
+        c.muted = true;
+        assert_eq!(c.effective_volume(), 0.0, "global mute silences main player too");
+        assert_eq!(c.effective_hover_volume(), 0.0);
+        c.muted = false;
+        assert_eq!(c.effective_volume(), 0.75, "original volume preserved after unmuting");
+    }
+
+    #[test]
+    fn auto_import_rules_match_orientation_audio_duration_domain_and_extension() {
+        let mk = |kind: &str, ext: &str, w: u32, h: u32, dur: Option<f64>, url: &str| -> crate::model::Item {
+            serde_json::from_value(serde_json::json!({
+                "id": "x", "name": "Hit_SFX", "file_name": format!("Hit_SFX.{ext}"), "ext": ext, "kind": kind,
+                "size": 1, "width": w, "height": h, "duration": dur, "url": url, "added_at": 0, "modified_at": 0
+            }))
+            .unwrap()
+        };
+        let presets = preset_auto_rules();
+        let vertical_vid = mk("video", "mp4", 1080, 1920, Some(30.0), "");
+        assert!(presets[0].matches(&vertical_vid));
+
+        let sfx = mk("audio", "wav", 0, 0, Some(2.5), "");
+        assert!(presets[1].matches(&sfx) && !presets[2].matches(&sfx));
+
+        let bgm = mk("audio", "mp3", 0, 0, Some(120.0), "");
+        assert!(presets[2].matches(&bgm) && !presets[1].matches(&bgm));
+
+        let lut = mk("other", "cube", 0, 0, None, "");
+        assert!(presets[3].matches(&lut));
+
+        let url_rule = AutoImportRule { condition: AutoRuleMatch::UrlDomain, pattern: "pixiv.net".into(), ..Default::default() };
+        let art = mk("image", "png", 1000, 1000, None, "https://www.pixiv.net/artworks/123");
+        assert!(url_rule.matches(&art));
     }
 
     #[test]

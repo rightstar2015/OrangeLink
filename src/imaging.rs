@@ -4,7 +4,7 @@ use image::{imageops::FilterType, DynamicImage};
 use std::{collections::HashMap, path::Path};
 
 pub const SUPPORTED_EXTS: &[&str] = &[
-    "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "tif", "tiff", "ico",
+    "png", "apng", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "tif", "tiff", "ico",
 ];
 pub const THUMB_SIDE: u32 = 360;
 /// Full-size previews are downscaled to this so they fit any GPU texture limit.
@@ -228,6 +228,318 @@ pub fn extract_palette(img: &DynamicImage) -> Vec<PaletteColor> {
         .collect()
 }
 
+/// Parsed Adobe `.cube` 1D or 3D color LUT.
+#[derive(Clone, Debug)]
+pub struct CubeLut {
+    #[cfg(test)]
+    pub title: Option<String>,
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    kind: CubeLutKind,
+}
+
+#[derive(Clone, Debug)]
+enum CubeLutKind {
+    Lut1D { size: usize, data: Vec<[f32; 3]> },
+    Lut3D { size: usize, data: Vec<[f32; 3]> },
+}
+
+/// Parses an Adobe `.cube` LUT file (supports `TITLE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
+/// `LUT_1D_SIZE`, and `LUT_3D_SIZE`).
+pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
+    #[cfg(test)]
+    let mut title = None;
+    let mut domain_min = [0.0_f32; 3];
+    let mut domain_max = [1.0_f32; 3];
+    let mut size_1d: Option<usize> = None;
+    let mut size_3d: Option<usize> = None;
+    let mut data: Vec<[f32; 3]> = Vec::new();
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("TITLE") {
+            #[cfg(test)]
+            {
+                let t = rest.trim().trim_matches('"').trim();
+                if !t.is_empty() {
+                    title = Some(t.to_string());
+                }
+            }
+            #[cfg(not(test))]
+            let _ = rest;
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(head) = parts.next() else { continue };
+        match head {
+            "DOMAIN_MIN" => {
+                if let (Some(r), Some(g), Some(b)) = (
+                    parts.next().and_then(|v| v.parse().ok()),
+                    parts.next().and_then(|v| v.parse().ok()),
+                    parts.next().and_then(|v| v.parse().ok()),
+                ) {
+                    domain_min = [r, g, b];
+                }
+            }
+            "DOMAIN_MAX" => {
+                if let (Some(r), Some(g), Some(b)) = (
+                    parts.next().and_then(|v| v.parse().ok()),
+                    parts.next().and_then(|v| v.parse().ok()),
+                    parts.next().and_then(|v| v.parse().ok()),
+                ) {
+                    domain_max = [r, g, b];
+                }
+            }
+            "LUT_1D_SIZE" => {
+                if let Some(n) = parts.next().and_then(|v| v.parse::<usize>().ok()).filter(|n| (2..=65536).contains(n)) {
+                    size_1d = Some(n);
+                }
+            }
+            "LUT_3D_SIZE" => {
+                if let Some(n) = parts.next().and_then(|v| v.parse::<usize>().ok()).filter(|n| (2..=129).contains(n)) {
+                    size_3d = Some(n);
+                }
+            }
+            _ => {
+                if let (Ok(r), Some(g), Some(b)) = (
+                    head.parse::<f32>(),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                ) {
+                    data.push([r, g, b]);
+                }
+            }
+        }
+    }
+
+    if let Some(n) = size_3d {
+        let expected = n.checked_mul(n)?.checked_mul(n)?;
+        if data.len() == expected {
+            return Some(CubeLut {
+                #[cfg(test)]
+                title,
+                domain_min,
+                domain_max,
+                kind: CubeLutKind::Lut3D { size: n, data },
+            });
+        }
+    }
+    if let Some(n) = size_1d {
+        if data.len() == n {
+            return Some(CubeLut {
+                #[cfg(test)]
+                title,
+                domain_min,
+                domain_max,
+                kind: CubeLutKind::Lut1D { size: n, data },
+            });
+        }
+    }
+    None
+}
+
+impl CubeLut {
+    /// Applies the LUT to an `[r, g, b]` triple in `0.0..=1.0` using linear (1D)
+    /// or trilinear (3D) interpolation.
+    pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let norm = |c: f32, i: usize| {
+            let span = self.domain_max[i] - self.domain_min[i];
+            if span.abs() < 1e-6 {
+                0.0
+            } else {
+                ((c - self.domain_min[i]) / span).clamp(0.0, 1.0)
+            }
+        };
+        let (r, g, b) = (norm(rgb[0], 0), norm(rgb[1], 1), norm(rgb[2], 2));
+        match &self.kind {
+            CubeLutKind::Lut1D { size, data } => {
+                let max_i = (*size - 1) as f32;
+                let sample = |v: f32, ch: usize| {
+                    let pos = v * max_i;
+                    let i0 = (pos.floor() as usize).min(*size - 1);
+                    let i1 = (i0 + 1).min(*size - 1);
+                    let f = pos - i0 as f32;
+                    data[i0][ch] * (1.0 - f) + data[i1][ch] * f
+                };
+                [sample(r, 0).clamp(0.0, 1.0), sample(g, 1).clamp(0.0, 1.0), sample(b, 2).clamp(0.0, 1.0)]
+            }
+            CubeLutKind::Lut3D { size, data } => {
+                let n = *size;
+                let max_i = (n - 1) as f32;
+                let (rf, gf, bf) = (r * max_i, g * max_i, b * max_i);
+                let (r0, g0, b0) = ((rf.floor() as usize).min(n - 1), (gf.floor() as usize).min(n - 1), (bf.floor() as usize).min(n - 1));
+                let (r1, g1, b1) = ((r0 + 1).min(n - 1), (g0 + 1).min(n - 1), (b0 + 1).min(n - 1));
+                let (dr, dg, db) = (rf - r0 as f32, gf - g0 as f32, bf - b0 as f32);
+                let at = |ri: usize, gi: usize, bi: usize| data[ri + gi * n + bi * n * n];
+                let lerp = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+                let c00 = lerp(at(r0, g0, b0), at(r1, g0, b0), dr);
+                let c10 = lerp(at(r0, g1, b0), at(r1, g1, b0), dr);
+                let c01 = lerp(at(r0, g0, b1), at(r1, g0, b1), dr);
+                let c11 = lerp(at(r0, g1, b1), at(r1, g1, b1), dr);
+                let c0 = lerp(c00, c10, dg);
+                let c1 = lerp(c01, c11, dg);
+                let out = lerp(c0, c1, db);
+                [out[0].clamp(0.0, 1.0), out[1].clamp(0.0, 1.0), out[2].clamp(0.0, 1.0)]
+            }
+        }
+    }
+}
+
+/// Renders a Before (left) / After (right) color-grading preview card for a `.cube` LUT,
+/// with sky/skin/foliage/warm-sunset gradients above and 8 ColorChecker swatches below.
+pub fn render_cube_lut_specimen(path: &Path, width: u32, height: u32) -> Option<image::RgbaImage> {
+    if std::fs::metadata(path).ok()?.len() > 32 << 20 {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let lut = parse_cube_lut(&text)?;
+    let (w, h) = (width.max(64), height.max(48));
+    let mut img = image::RgbaImage::new(w, h);
+    let split_x = w / 2;
+    let swatch_y = (h * 72) / 100;
+
+    let swatches: [[f32; 3]; 8] = [
+        [0.82, 0.22, 0.20], // red
+        [0.92, 0.50, 0.16], // warm orange
+        [0.95, 0.82, 0.22], // yellow
+        [0.24, 0.66, 0.34], // foliage green
+        [0.20, 0.72, 0.82], // sky cyan
+        [0.22, 0.38, 0.78], // deep blue
+        [0.72, 0.32, 0.68], // magenta
+        [0.58, 0.58, 0.58], // neutral gray
+    ];
+
+    let to_u8 = |c: [f32; 3]| {
+        image::Rgba([
+            (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (c[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            255,
+        ])
+    };
+    let lerp3 = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+
+    for y in 0..h {
+        if y < swatch_y {
+            let v = y as f32 / swatch_y.max(1) as f32;
+            for x in 0..w {
+                if x == split_x || x + 1 == split_x {
+                    img.put_pixel(x, y, image::Rgba([245, 245, 245, 255]));
+                    continue;
+                }
+                let is_after = x > split_x;
+                let u = if is_after {
+                    (x - split_x) as f32 / (w - split_x).max(1) as f32
+                } else {
+                    x as f32 / split_x.max(1) as f32
+                };
+                // Symmetrical test chart: sky blue -> sunset orange (top), skin ramp (mid), foliage -> shadow teal (bottom).
+                let base = if v < 0.34 {
+                    let t = v / 0.34;
+                    let sky = lerp3([0.14, 0.42, 0.84], [0.56, 0.78, 0.96], t);
+                    let warm = lerp3([0.96, 0.46, 0.16], [0.98, 0.78, 0.44], t);
+                    lerp3(sky, warm, u)
+                } else if v < 0.67 {
+                    let t = (v - 0.34) / 0.33;
+                    let dark_skin = [0.44, 0.27, 0.20];
+                    let mid_skin = [0.78, 0.56, 0.44];
+                    let light_skin = [0.95, 0.82, 0.72];
+                    let skin = if u < 0.5 { lerp3(dark_skin, mid_skin, u * 2.0) } else { lerp3(mid_skin, light_skin, (u - 0.5) * 2.0) };
+                    lerp3(skin, [skin[0] * 0.88, skin[1] * 0.92, skin[2] * 0.96], t)
+                } else {
+                    let t = (v - 0.67) / 0.33;
+                    let foliage = lerp3([0.16, 0.52, 0.24], [0.46, 0.74, 0.32], u);
+                    let shadow = lerp3([0.07, 0.14, 0.18], [0.22, 0.36, 0.38], u);
+                    lerp3(foliage, shadow, t)
+                };
+                let rgb = if is_after { lut.apply(base) } else { base };
+                img.put_pixel(x, y, to_u8(rgb));
+            }
+        } else {
+            let after_row = y >= swatch_y + (h - swatch_y) / 2;
+            for x in 0..w {
+                if y == swatch_y || y == swatch_y + 1 {
+                    img.put_pixel(x, y, image::Rgba([28, 28, 32, 255]));
+                    continue;
+                }
+                let idx = ((x as usize * swatches.len()) / w as usize).min(swatches.len() - 1);
+                let base = swatches[idx];
+                let rgb = if after_row { lut.apply(base) } else { base };
+                img.put_pixel(x, y, to_u8(rgb));
+            }
+        }
+    }
+    Some(img)
+}
+
+/// Reads the first 8 KiB of an `.svg` file to extract its intrinsic `(width, height)`
+/// from explicit `width`/`height` attributes or `viewBox="minx miny w h"`.
+pub fn probe_svg_dimensions(path: &Path) -> Option<(u32, u32)> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; 8192];
+    let n = f.read(&mut buf).ok()?;
+    let head = String::from_utf8_lossy(&buf[..n]);
+    parse_svg_dimensions(&head)
+}
+
+fn parse_svg_dimensions(xml: &str) -> Option<(u32, u32)> {
+    let lower = xml.to_ascii_lowercase();
+    let start = lower.find("<svg")?;
+    let end = lower[start..].find('>')? + start;
+    let tag = &xml[start..=end];
+
+    let attr = |name: &str| -> Option<String> {
+        let lower_tag = tag.to_ascii_lowercase();
+        let needle = format!("{name}=");
+        let mut offset = 0;
+        while let Some(pos) = lower_tag[offset..].find(&needle) {
+            let abs = offset + pos;
+            let before_ok = abs == 0 || !lower_tag.as_bytes()[abs - 1].is_ascii_alphanumeric();
+            offset = abs + needle.len();
+            if !before_ok {
+                continue;
+            }
+            let rest = tag[offset..].trim_start();
+            let quote = rest.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                let inner = &rest[1..];
+                let close = inner.find(quote)?;
+                return Some(inner[..close].trim().to_string());
+            }
+        }
+        None
+    };
+
+    let parse_len = |s: &str| -> Option<u32> {
+        let s = s.trim();
+        if s.ends_with('%') {
+            return None;
+        }
+        let num_str: String = s.chars().take_while(|c| c.is_ascii_digit() || *c == '.' || *c == '-').collect();
+        let v: f64 = num_str.parse().ok()?;
+        (1.0..=100_000.0).contains(&v).then(|| v.round() as u32)
+    };
+
+    if let (Some(w), Some(h)) = (attr("width").and_then(|v| parse_len(&v)), attr("height").and_then(|v| parse_len(&v))) {
+        return Some((w, h));
+    }
+    if let Some(vb) = attr("viewbox") {
+        let nums: Vec<f64> = vb
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .filter_map(|s| s.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 && nums[2] >= 1.0 && nums[3] >= 1.0 && nums[2] <= 100_000.0 && nums[3] <= 100_000.0 {
+            return Some((nums[2].round() as u32, nums[3].round() as u32));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,5 +577,47 @@ mod tests {
         let frame = representative_gif_frame(&path).unwrap().to_rgba8();
         assert!(frame.pixels().any(|p| p.0[2] > 150 && p.0[0] < 100), "picked the frame with content");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cube_lut_3d_trilinear_interpolation_and_before_after_specimen() {
+        // 2x2x2 inverting 3D LUT (every corner (r,g,b) -> (1-r, 1-g, 1-b)).
+        let cube = "\
+TITLE \"Invert Test\"
+LUT_3D_SIZE 2
+0.9 0.9 0.9
+0.1 0.9 0.9
+0.9 0.1 0.9
+0.1 0.1 0.9
+0.9 0.9 0.1
+0.1 0.9 0.1
+0.9 0.1 0.1
+0.1 0.1 0.1
+";
+        let lut = parse_cube_lut(cube).expect("valid 2x2x2 LUT");
+        assert_eq!(lut.title.as_deref(), Some("Invert Test"));
+        let mid = lut.apply([0.5, 0.5, 0.5]);
+        assert!((mid[0] - 0.5).abs() < 1e-4 && (mid[1] - 0.5).abs() < 1e-4 && (mid[2] - 0.5).abs() < 1e-4);
+        let red = lut.apply([1.0, 0.0, 0.0]);
+        assert!((red[0] - 0.1).abs() < 1e-4 && (red[1] - 0.9).abs() < 1e-4 && (red[2] - 0.9).abs() < 1e-4);
+
+        let path = std::env::temp_dir().join(format!("orangelink-{}.cube", crate::model::new_id()));
+        std::fs::write(&path, cube).unwrap();
+        let img = render_cube_lut_specimen(&path, 240, 150).expect("renders specimen");
+        assert_eq!((img.width(), img.height()), (240, 150));
+        // Left half (before) and right half (after) must differ noticeably.
+        let left = img.get_pixel(30, 20).0;
+        let right = img.get_pixel(150, 20).0;
+        let diff: u32 = left[0].abs_diff(right[0]) as u32 + left[1].abs_diff(right[1]) as u32 + left[2].abs_diff(right[2]) as u32;
+        assert!(diff > 100, "before={left:?} after={right:?} diff={diff}");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn probe_svg_dimensions_reads_viewbox_and_explicit_size() {
+        assert_eq!(parse_svg_dimensions(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080"></svg>"#), Some((1920, 1080)));
+        assert_eq!(parse_svg_dimensions(r#"<svg width="800px" height="600px" viewBox="0 0 100 100"></svg>"#), Some((800, 600)));
+        assert_eq!(parse_svg_dimensions(r#"<svg width="100%" height="100%" viewBox="0, 0, 1080, 1920"></svg>"#), Some((1080, 1920)));
+        assert_eq!(parse_svg_dimensions("<html></html>"), None);
     }
 }

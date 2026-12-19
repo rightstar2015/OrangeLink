@@ -158,7 +158,8 @@ impl App {
         let id = self.whisper.queue.remove(0);
         let (Some(lib), Some(out)) = (&self.lib, self.output_path(&id)) else { return };
         let Some(it) = lib.items.get(&id) else { return };
-        let job = Job::spawn(&ff, &lib.file_path(it), &out, &model, &self.config.whisper_language, self.egui_ctx.clone());
+        let audio_track = if self.viewer.as_ref().is_some_and(|v| v.id == id) { self.audio_track } else { 0 };
+        let job = Job::spawn_track(&ff, &lib.file_path(it), &out, &model, &self.config.whisper_language, audio_track, self.egui_ctx.clone());
         self.whisper.running = Some(Running { name: it.name.clone(), duration: it.duration, position: 0.0, id, job });
     }
 

@@ -276,6 +276,11 @@ impl App {
                                         self.act(Action::OpenConvertImages(ids.clone()));
                                         ui.close_menu();
                                     }
+                                    let nle_label = t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label());
+                                    if ui.button(nle_label).clicked() {
+                                        self.act(Action::SendToNle { ids: ids.clone(), clips: Vec::new() });
+                                        ui.close_menu();
+                                    }
                                     if ui.button(t!("Premiere 用 XML（{n} 個）…", n)).clicked() {
                                         self.act(Action::ExportPremiereXmlFor(ids.clone()));
                                         ui.close_menu();
@@ -1065,6 +1070,12 @@ impl App {
             self.act(Action::OpenViewer(id.to_string()));
             ui.close_menu();
         }
+        if item.is_some_and(|it| it.kind == MediaKind::Image || it.ext == "cube")
+            && only_this(ui.button(t!("📌 釘選為置頂參考小窗"))).clicked()
+        {
+            self.act(Action::PinReference(id.to_string()));
+            ui.close_menu();
+        }
         if only_this(ui.button(t!("在檔案總管中顯示"))).clicked() {
             self.act(Action::ShowInExplorer(id.to_string()));
             ui.close_menu();
@@ -1072,7 +1083,7 @@ impl App {
         if !trash && targets.iter().any(|tid| lib.items.get(tid).is_some_and(|it| crate::premiere::is_exportable(lib, it))) {
             let nle_label = t!("🎬 傳送到 {nle}", nle = self.config.nle_target.label());
             if ui.button(nle_label).on_hover_text(t!("透過 NLE 兼容層傳送到剪輯軟體時間軸（可在設定 → 整合切換目標剪輯軟體）")).clicked() {
-                self.act(Action::SendToNle { ids: targets.clone(), clip: None });
+                self.act(Action::SendToNle { ids: targets.clone(), clips: Vec::new() });
                 ui.close_menu();
             }
         }

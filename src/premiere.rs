@@ -9,7 +9,7 @@ use crate::{
 };
 use std::{collections::HashSet, fmt::Write};
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     // XML 1.0 forbids most control characters even escaped; one of them in a
     // title makes Premiere reject the whole file.
     let s: String = s.chars().filter(|c| !is_xml_illegal(*c)).collect();
@@ -22,7 +22,7 @@ fn is_xml_illegal(c: char) -> bool {
 
 /// `file://localhost/F%3a/dir/a%20b.mp4`, the form Premiere writes itself;
 /// a network path `\\nas\share\a.mp4` is `file://nas/share/a.mp4`.
-fn path_url(path: &std::path::Path) -> String {
+pub(crate) fn path_url(path: &std::path::Path) -> String {
     let raw = path.to_string_lossy();
     // `\\?\` long-path prefixes mean nothing to Premiere.
     let raw = match raw.strip_prefix(r"\\?\UNC\") {
@@ -55,7 +55,7 @@ pub fn is_exportable(lib: &Library, it: &Item) -> bool {
 }
 
 /// (timebase, ntsc) for a frame rate, e.g. 29.97 -> (30, true).
-fn rate(fps: Option<f64>) -> (u32, bool) {
+pub(crate) fn rate(fps: Option<f64>) -> (u32, bool) {
     let fps = fps.unwrap_or(30.0);
     let rounded = fps.round();
     let ntsc = (rounded - fps).abs() > 0.01 && (rounded * 1000.0 / 1001.0 - fps).abs() < 0.01;
@@ -63,11 +63,11 @@ fn rate(fps: Option<f64>) -> (u32, bool) {
 }
 
 /// Actual frames per second for `(tb, ntsc)` so NTSC clips don't drift by 0.1%.
-fn exact_fps(tb: u32, ntsc: bool) -> f64 {
+pub(crate) fn exact_fps(tb: u32, ntsc: bool) -> f64 {
     if ntsc { tb as f64 * 1000.0 / 1001.0 } else { tb as f64 }
 }
 
-fn rate_xml(tb: u32, ntsc: bool) -> String {
+pub(crate) fn rate_xml(tb: u32, ntsc: bool) -> String {
     format!("<rate><timebase>{tb}</timebase><ntsc>{}</ntsc></rate>", if ntsc { "TRUE" } else { "FALSE" })
 }
 
@@ -174,8 +174,8 @@ pub fn clip_count(lib: &Library, ids: &[String], video_only: bool) -> usize {
 /// Basic Motion for a vertical sequence: scaled so the height fills 1920 and
 /// moved so the clip's crop centre is in the middle. Center is in fractions of
 /// the sequence frame from its middle.
-fn motion(it: &Item, crop_x: f32) -> String {
-    let (w, h) = (it.width.max(1) as f64, it.height.max(1) as f64);
+pub(crate) fn motion_dims(width: u32, height: u32, crop_x: f32) -> String {
+    let (w, h) = (width.max(1) as f64, height.max(1) as f64);
     let scale = 1920.0 / h * 100.0;
     let scaled_w = w * 1920.0 / h;
     let horiz = (0.5 - crop_x as f64) * scaled_w / 1080.0;
@@ -186,6 +186,10 @@ fn motion(it: &Item, crop_x: f32) -> String {
          <parameter><parameterid>center</parameterid><name>Center</name><value><horiz>{horiz:.5}</horiz><vert>0</vert></value></parameter>\
          </effect></filter>"
     )
+}
+
+fn motion(it: &Item, crop_x: f32) -> String {
+    motion_dims(it.width, it.height, crop_x)
 }
 
 fn sequence_xml(out: &mut String, name: &str, id: &str, clips: &[Placed], gap: f64, size: (u32, u32), vertical: bool) {

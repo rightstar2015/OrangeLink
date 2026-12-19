@@ -4,6 +4,7 @@ mod fonts;
 mod grid;
 mod hits;
 mod inspector;
+mod pin;
 mod preview;
 mod settings;
 mod shortcuts;
@@ -17,6 +18,7 @@ pub(crate) use theme::*;
 pub use compare::Compare;
 pub(crate) use compare::comparable;
 pub use fonts::InstalledFontsState;
+pub use pin::PinnedImage;
 pub use preview::{SignalPlotCache, TimeView};
 pub use sidebar::SidebarStats;
 pub use smooth_scroll::Glide;
@@ -615,6 +617,18 @@ impl App {
         let mut commit = false;
         let mut small_import = None;
         let focus_once = !std::mem::replace(&mut self.dialog_focused, true);
+        let check_enter = |ui: &Ui, r: &egui::Response| -> bool {
+            if !r.lost_focus() || !ui.input(|i| i.key_pressed(Key::Enter)) {
+                return false;
+            }
+            // Microsoft Bopomofo / CJK IMEs emit `Event::Ime` in the same frame when Enter
+            // confirms candidate composition: keep focus in the text box instead of submitting.
+            if ui.input(|i| i.events.iter().any(|ev| matches!(ev, egui::Event::Ime(_)))) {
+                r.request_focus();
+                return false;
+            }
+            true
+        };
         let window = |title: &str| {
             egui::Window::new(title.to_string())
                 .collapsible(false)
@@ -629,7 +643,7 @@ impl App {
                     if focus_once {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if check_enter(ui, &r) {
                         commit = true;
                     }
                     ui.horizontal(|ui| {
@@ -644,7 +658,7 @@ impl App {
                     if focus_once {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if check_enter(ui, &r) {
                         commit = true;
                     }
                     ui.label(RichText::new(t!("若新名稱已存在，兩個標籤會合併")).small().weak());
@@ -672,7 +686,7 @@ impl App {
                     if focus_once {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if check_enter(ui, &r) {
                         commit = true;
                     }
                     ui.label(RichText::new(t!("欄位會出現在每個素材的右側面板，內容也能被搜尋")).small().weak());
@@ -689,7 +703,7 @@ impl App {
                     if focus_once {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if check_enter(ui, &r) {
                         commit = true;
                     }
                     ui.horizontal(|ui| {
@@ -709,7 +723,7 @@ impl App {
                     if focus_once {
                         r.request_focus();
                     }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if check_enter(ui, &r) {
                         commit = true;
                     }
                     if rename.is_none() && !*group {

@@ -176,11 +176,12 @@ impl App {
         let Some(s) = self.signals.as_mut() else { return };
         let Some(it) = lib.items.get(&s.id) else { return };
         let input = lib.file_path(it);
+        let audio_track = self.audio_track;
         let (tx, rx) = channel();
         let (progress, cancel) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let (p, c, ctx) = (progress.clone(), cancel.clone(), self.egui_ctx.clone());
         std::thread::spawn(move || {
-            let result = signals::loudness(&ff, &input, |t| {
+            let result = signals::loudness_track(&ff, &input, audio_track, |t| {
                 p.store(t as u64, Ordering::Relaxed);
                 ctx.request_repaint();
                 !c.load(Ordering::Relaxed)
@@ -398,6 +399,7 @@ pub fn candidates_ui(app: &mut App, ui: &mut egui::Ui, id: &str) {
     let mut analyze = false;
     let mut cancel = false;
     let mut pick_chat = false;
+    let mut export_chat_ass = false;
     let mut open_settings = false;
     let t = crate::ui::tokens();
     egui::Frame::none()
@@ -420,6 +422,14 @@ pub fn candidates_ui(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 // A record fetched later or renamed is never found by its name.
                 if ui.small_button(t!("選擇聊天室檔…")).on_hover_text(t!("指定這支影片的 .live_chat.json（例如之後才下載、或改過檔名）")).clicked() {
                     pick_chat = true;
+                }
+                if s.chat_file.is_some()
+                    && ui
+                        .small_button(t!("💬 匯出聊天室彈幕 (.ass)…"))
+                        .on_hover_text(t!("把聊天室訊息轉成可疊加的 ASS 彈幕字幕檔（含半透明訊息框）"))
+                        .clicked()
+                {
+                    export_chat_ass = true;
                 }
             });
             ui.add_space(4.0);
@@ -474,6 +484,9 @@ pub fn candidates_ui(app: &mut App, ui: &mut egui::Ui, id: &str) {
     }
     if pick_chat {
         app.act(Action::PickChat(id.to_string()));
+    }
+    if export_chat_ass {
+        app.act(Action::ExportChatAss(id.to_string()));
     }
     if open_settings {
         app.act(Action::OpenSettingsAt(crate::config::SettingsPage::Highlights));

@@ -621,26 +621,26 @@ impl App {
             self.act(Action::OpenSettings);
         }
         ui.separator();
-        // Quick hover-preview & viewer volume control so hovering audio assets never blasts unexpectedly.
+        // Quick global volume & mute control synced across both hover preview and viewer player.
         {
             let prev_w = ui.spacing().slider_width;
             ui.spacing_mut().slider_width = 64.0;
-            let mut vol = if self.config.hover_preview_sound { self.config.volume } else { 0.0 };
+            let mut vol = self.config.effective_volume();
             let pct = (vol * 100.0).round() as u32;
             let vol_slider = ui
                 .add(egui::Slider::new(&mut vol, 0.0..=1.0).show_value(false))
                 .on_hover_text(t!("預覽音量：{pct}%（避免游標移過音效時太大聲）", pct));
             if vol_slider.changed() {
                 self.config.volume = vol;
-                self.config.hover_preview_sound = vol > 0.001;
+                self.config.muted = vol <= 0.001;
                 self.apply_volume();
             }
-            if vol_slider.drag_stopped() {
+            if vol_slider.drag_stopped() || (vol_slider.changed() && !vol_slider.dragged()) {
                 self.config.save();
             }
             ui.spacing_mut().slider_width = prev_w;
 
-            let muted = !self.config.hover_preview_sound || self.config.volume <= 0.001;
+            let muted = self.config.muted || self.config.volume <= 0.001;
             let icon = if muted {
                 "🔇"
             } else if self.config.volume <= 0.5 {
@@ -649,18 +649,18 @@ impl App {
                 "🔊"
             };
             let mute_tip = if muted {
-                t!("懸停預覽音效已靜音（點擊開啟）").to_string()
+                t!("已全域靜音（點擊恢復 {pct}% 音量）", pct = (self.config.volume.max(0.5) * 100.0).round() as u32)
             } else {
-                t!("懸停預覽音量 {pct}%（點擊靜音）", pct = (self.config.volume * 100.0).round() as u32)
+                t!("預覽與播放器音量 {pct}%（點擊全域靜音）", pct = (self.config.volume * 100.0).round() as u32)
             };
             if ui.selectable_label(!muted, icon).on_hover_text(mute_tip).clicked() {
                 if muted {
-                    self.config.hover_preview_sound = true;
+                    self.config.muted = false;
                     if self.config.volume <= 0.001 {
                         self.config.volume = 0.5;
                     }
                 } else {
-                    self.config.hover_preview_sound = false;
+                    self.config.muted = true;
                 }
                 self.apply_volume();
                 self.config.save();
@@ -672,9 +672,13 @@ impl App {
         ui.spacing_mut().slider_width = 90.0;
         let list = self.config.view_mode == ViewMode::List;
         let slider = egui::Slider::new(&mut self.config.thumb_size, crate::config::THUMB_SIZES).show_value(false);
-        ui.add_enabled(!list, slider)
+        let thumb_resp = ui
+            .add_enabled(!list, slider)
             .on_hover_text(t!("縮圖大小（Ctrl+滾輪）"))
             .on_disabled_hover_text(t!("清單檢視沒有縮圖大小"));
+        if thumb_resp.drag_stopped() || (thumb_resp.changed() && !thumb_resp.dragged()) {
+            self.config.save();
+        }
         let t = tokens();
         egui::Frame::none()
             .fill(t.bg_sunken)
@@ -704,6 +708,7 @@ impl App {
                         .rounding((rounding() - 1.0).max(2.0));
                     if ui.add(btn).on_hover_text(tip).clicked() {
                         self.config.view_mode = mode;
+                        self.config.save();
                     }
                 }
             });
@@ -715,6 +720,7 @@ impl App {
                 .clicked()
             {
                 self.config.show_card_overlays = !self.config.show_card_overlays;
+                self.config.save();
             }
         }
         ui.separator();
@@ -744,6 +750,7 @@ impl App {
             for by in GroupBy::ALL {
                 if ui.selectable_label(self.config.group_by == by, by.label()).clicked() {
                     self.config.group_by = by;
+                    self.config.save();
                     ui.close_menu();
                 }
             }

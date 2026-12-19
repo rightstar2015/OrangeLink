@@ -200,13 +200,19 @@ impl Job {
     }
 
     /// Transcribes `input` into the SRT file `out`, on a background thread.
+    #[cfg(test)]
     pub fn spawn(ffmpeg_dir: &Path, input: &Path, out: &Path, model: &str, language: &str, ctx: egui::Context) -> Self {
+        Self::spawn_track(ffmpeg_dir, input, out, model, language, 0, ctx)
+    }
+
+    /// Transcribes `audio_track` (`0:a:{audio_track}`) of `input` into `out` on a background thread.
+    pub fn spawn_track(ffmpeg_dir: &Path, input: &Path, out: &Path, model: &str, language: &str, audio_track: usize, ctx: egui::Context) -> Self {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (exe, input, out) = (ffmpeg_exe(ffmpeg_dir), input.to_path_buf(), out.to_path_buf());
         let (model, language, stop) = (model.to_string(), language.to_string(), cancel.clone());
         std::thread::spawn(move || {
-            let result = run(&exe, &input, &out, &model, &language, &stop, &tx, &ctx);
+            let result = run(&exe, &input, &out, &model, &language, audio_track, &stop, &tx, &ctx);
             let _ = tx.send(Event::Done(result));
             ctx.request_repaint();
         });
@@ -215,16 +221,18 @@ impl Job {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run(exe: &Path, input: &Path, out: &Path, model: &str, language: &str, stop: &AtomicBool, tx: &Sender<Event>, ctx: &egui::Context) -> Result<(), String> {
+fn run(exe: &Path, input: &Path, out: &Path, model: &str, language: &str, audio_track: usize, stop: &AtomicBool, tx: &Sender<Event>, ctx: &egui::Context) -> Result<(), String> {
     check_settings(model, language)?;
     let dir = models_dir().ok_or(t!("找不到 APPDATA 資料夾"))?;
     // Run inside the model folder: Windows paths would need escaping twice in a filter.
     let temp = format!("job-{}.srt", crate::model::new_id());
     let filter = format!("whisper=model={}:language={language}:queue={QUEUE_SECS}:format=srt:destination={temp}", model_file(model));
-    let mut child = command(exe)
-        .current_dir(&dir)
-        .args(["-hide_banner", "-nostdin", "-y", "-i"])
-        .arg(input)
+    let mut cmd = command(exe);
+    cmd.current_dir(&dir).args(["-hide_banner", "-nostdin", "-y", "-i"]).arg(input);
+    if audio_track > 0 {
+        cmd.args(["-map", &format!("0:a:{audio_track}")]);
+    }
+    let mut child = cmd
         .args(["-vn", "-af", &filter, "-f", "null", "-"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

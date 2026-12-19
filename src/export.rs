@@ -1,7 +1,7 @@
 //! Clip export: the FFmpeg command for a clip and an export preset, the video
 //! encoder to use, and running it with a fallback from NVENC to x264.
 
-use crate::config::{ExportPreset, ExportShape, VideoEncoder};
+use crate::config::{ExportPreset, ExportShape, SubtitleStylePreset, VideoEncoder};
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -45,6 +45,19 @@ pub struct BurnStyle {
     pub margin: f32,
     /// Outline width in pixels at 1080 high.
     pub outline: f32,
+    pub preset: SubtitleStylePreset,
+}
+
+impl Default for BurnStyle {
+    fn default() -> Self {
+        Self {
+            font: "Microsoft JhengHei".into(),
+            size: 4.0,
+            margin: 15.0,
+            outline: 3.0,
+            preset: SubtitleStylePreset::ClassicOutline,
+        }
+    }
 }
 
 /// `0:01:02.34`
@@ -53,32 +66,153 @@ fn ass_time(t: f64) -> String {
     format!("{}:{:02}:{:02}.{:02}", cs / 360_000, cs / 6000 % 60, cs / 100 % 60, cs % 100)
 }
 
+/// Escapes ASS override syntax (`\`, `{`, `}`) and normalizes line breaks to `\N`.
+fn escape_ass_text(raw: &str) -> String {
+    raw.replace('\\', "＼")
+        .chars()
+        .filter(|ch| !matches!(ch, '{' | '}'))
+        .collect::<String>()
+        .replace("\r\n", "\n")
+        .replace(['\r', '\n'], "\\N")
+}
+
+/// Builds ASS `Dialogue` lines for a translucent top-right live chat stack (`Style: ChatBox`),
+/// keeping at most 5 recent messages visible at once so the main picture stays unobstructed.
+fn chat_ass_events(messages: &[crate::ytdlp::ChatMessage], start: f64, end: f64) -> String {
+    const MAX_VISIBLE: usize = 5;
+    const MSG_LIFETIME: f64 = 8.0;
+    const MAX_CHARS: usize = 42;
+    let span = (end - start).max(0.0);
+    if span <= 0.0 {
+        return String::new();
+    }
+    let mut items: Vec<(f64, String)> = Vec::new();
+    for m in messages {
+        let Some(ms) = m.offset_ms.filter(|ms| *ms >= 0) else { continue };
+        let t = ms as f64 / 1000.0;
+        if t < start || t >= end {
+            continue;
+        }
+        let author = escape_ass_text(m.author.trim());
+        let body = escape_ass_text(m.text.trim());
+        if author.is_empty() && body.is_empty() {
+            continue;
+        }
+        let prefix = match &m.paid {
+            Some(amount) => format!("★[{}] ", escape_ass_text(amount)),
+            None if m.special => "★ ".to_string(),
+            None => String::new(),
+        };
+        let mut line = if author.is_empty() { format!("{prefix}{body}") } else { format!("{prefix}{author}: {body}") };
+        if line.chars().count() > MAX_CHARS {
+            line = line.chars().take(MAX_CHARS).collect::<String>() + "…";
+        }
+        items.push((t - start, line));
+    }
+    if items.is_empty() {
+        return String::new();
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    // Collect every timestamp where the visible stack changes (arrival or expiry).
+    let mut times: Vec<f64> = Vec::with_capacity(items.len() * 2 + 1);
+    for (t, _) in &items {
+        times.push(*t);
+        times.push((*t + MSG_LIFETIME).min(span));
+    }
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 0.02);
+
+    let mut events = String::new();
+    for win in times.windows(2) {
+        let (t0, t1) = (win[0], win[1]);
+        if t1 - t0 < 0.02 {
+            continue;
+        }
+        let mid = (t0 + t1) * 0.5;
+        let active: Vec<&str> = items
+            .iter()
+            .filter(|(t, _)| *t <= mid && mid < (*t + MSG_LIFETIME).min(span))
+            .map(|(_, line)| line.as_str())
+            .collect();
+        if active.is_empty() {
+            continue;
+        }
+        let slice = if active.len() > MAX_VISIBLE { &active[active.len() - MAX_VISIBLE..] } else { &active[..] };
+        events.push_str(&format!("Dialogue: 1,{},{},ChatBox,,0,0,0,,{}\n", ass_time(t0), ass_time(t1), slice.join("\\N")));
+    }
+    events
+}
+
 /// An ASS subtitle file of the cues within `start..end`, moved to start at 0,
 /// for a `res` (width, height) picture. None when no cue falls in the range.
 pub fn ass(cues: &[crate::media::Cue], start: f64, end: f64, res: (u32, u32), style: &BurnStyle) -> Option<String> {
+    ass_with_chat(cues, &[], start, end, res, style)
+}
+
+/// Builds a combined ASS file with styled subtitles (`Style: Default`) and/or a live chat
+/// overlay (`Style: ChatBox`) so FFmpeg can burn both in a single `subtitles=` pass.
+pub fn ass_with_chat(
+    cues: &[crate::media::Cue],
+    chat: &[crate::ytdlp::ChatMessage],
+    start: f64,
+    end: f64,
+    res: (u32, u32),
+    style: &BurnStyle,
+) -> Option<String> {
     let (w, h) = (res.0.max(1), res.1.max(1));
     let size = (h as f32 * style.size / 100.0).round().max(8.0);
     let margin = (h as f32 * style.margin / 100.0).round().max(0.0);
-    let outline = (style.outline * h as f32 / 1080.0 * 10.0).round() / 10.0;
+    let base_outline = (style.outline * h as f32 / 1080.0 * 10.0).round() / 10.0;
     let side = (w as f32 * 0.06).round();
     // A comma or line break in the font name would end the Style line early.
     let font = style.font.replace([',', '\r', '\n'], " ");
+
+    let (primary, outline_col, back_col, border_style, outline, shadow) = match style.preset {
+        SubtitleStylePreset::ClassicOutline => ("&H00FFFFFF", "&H00000000", "&H64000000", 1, base_outline, 0),
+        SubtitleStylePreset::BoxedPill => ("&H00FFFFFF", "&H8C141414", "&H8C141414", 3, base_outline.max(6.0), 0),
+        SubtitleStylePreset::VarietyPop => ("&H0038EBFF", "&H000A0A0A", "&H80000000", 1, ((base_outline * 1.45) * 10.0).round() / 10.0, 2),
+        SubtitleStylePreset::CleanCyan => ("&H00FFF6D8", "&H0038240E", "&H64000000", 1, base_outline, 1),
+    };
+
     let mut events = String::new();
     for c in cues.iter().filter(|c| c.end > start && c.start < end) {
         let (a, b) = ((c.start - start).max(0.0), (c.end.min(end) - start).max(0.0));
-        let text: String = c.text.chars().filter(|ch| !matches!(ch, '{' | '}')).collect::<String>().replace("\r\n", "\n").replace(['\r', '\n'], "\\N");
+        let text = escape_ass_text(&c.text);
         events.push_str(&format!("Dialogue: 0,{},{},Default,,0,0,0,,{text}\n", ass_time(a), ass_time(b)));
     }
+    let chat_events = chat_ass_events(chat, start, end);
+    let has_chat = !chat_events.is_empty();
+    events.push_str(&chat_events);
     if events.is_empty() {
         return None;
     }
+
+    let chat_style = if has_chat {
+        let chat_size = (h as f32 * 0.022).round().clamp(16.0, 44.0);
+        let chat_margin_x = (w as f32 * 0.03).round().max(16.0);
+        let chat_margin_y = (h as f32 * 0.03).round().max(16.0);
+        format!(
+            "\nStyle: ChatBox,{font},{chat_size},&H00FFFFFF,&H000000FF,&H96101010,&H96101010,0,0,0,0,100,100,0,0,3,8,0,9,{chat_margin_x},{chat_margin_x},{chat_margin_y},1"
+        )
+    } else {
+        String::new()
+    };
+
     Some(format!(
         "[Script Info]\nScriptType: v4.00+\nPlayResX: {w}\nPlayResY: {h}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n\
          [V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, \
          ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n\
-         Style: Default,{font},{size},&H00FFFFFF,&H000000FF,&H00000000,&H64000000,-1,0,0,0,100,100,0,0,1,{outline},0,2,{side},{side},{margin},1\n\n\
+         Style: Default,{font},{size},{primary},&H000000FF,{outline_col},{back_col},-1,0,0,0,100,100,0,0,{border_style},{outline},{shadow},2,{side},{side},{margin},1{chat_style}\n\n\
          [Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n{events}"
     ))
+}
+
+/// Standalone live-chat ASS overlay exported from a `.live_chat.json` file for `[start..end]`.
+pub fn chat_to_ass_overlay(chat_path: &Path, start: f64, end: f64, res: (u32, u32)) -> Option<String> {
+    let raw = std::fs::read_to_string(chat_path).ok()?;
+    let msgs = crate::ytdlp::chat_messages(&raw);
+    ass_with_chat(&[], &msgs, start, end, res, &BurnStyle::default())
 }
 
 impl Export {
@@ -517,7 +651,7 @@ mod tests {
 
         // Burnt-in subtitles: the frame with a line differs from the plain export.
         let cues = vec![crate::media::Cue { start: 0.5, end: 5.0, text: "測試字幕 ABC".into() }];
-        let style = BurnStyle { font: "Microsoft JhengHei".into(), size: 5.0, margin: 12.0, outline: 3.0 };
+        let style = BurnStyle { font: "Microsoft JhengHei".into(), size: 5.0, margin: 12.0, outline: 3.0, preset: SubtitleStylePreset::ClassicOutline };
         let sub = dir.join("sub.ass");
         std::fs::write(&sub, ass(&cues, 1.0, 3.0, SHORTS, &style).unwrap()).unwrap();
         job.subtitles = Some(sub);
@@ -565,7 +699,7 @@ mod tests {
     #[test]
     fn a_bare_carriage_return_does_not_break_the_subtitle_file() {
         let cues = vec![crate::media::Cue { start: 0.0, end: 2.0, text: "上\r下".into() }];
-        let style = BurnStyle { font: "Noto\r\nSans".into(), size: 4.0, margin: 12.5, outline: 3.0 };
+        let style = BurnStyle { font: "Noto\r\nSans".into(), size: 4.0, margin: 12.5, outline: 3.0, preset: SubtitleStylePreset::ClassicOutline };
         let ass = ass(&cues, 0.0, 2.0, (1920, 1080), &style).unwrap();
         assert!(!ass.contains('\r'), "{ass:?}");
         assert!(ass.contains("上\\N下") && ass.contains("Style: Default,Noto  Sans,"), "{ass}");
@@ -575,7 +709,7 @@ mod tests {
     fn subtitles_are_moved_into_the_clip() {
         let cue = |s, e, t: &str| crate::media::Cue { start: s, end: e, text: t.into() };
         let cues = vec![cue(1.0, 4.0, "before"), cue(9.0, 12.0, "第一行\n{第二行}"), cue(30.0, 31.0, "after")];
-        let style = BurnStyle { font: "Noto Sans TC".into(), size: 4.0, margin: 12.5, outline: 3.0 };
+        let style = BurnStyle { font: "Noto Sans TC".into(), size: 4.0, margin: 12.5, outline: 3.0, preset: SubtitleStylePreset::ClassicOutline };
         let a = ass(&cues, 10.0, 25.0, SHORTS, &style).unwrap();
         assert!(a.contains("PlayResX: 1080\nPlayResY: 1920"));
         assert!(a.contains("Style: Default,Noto Sans TC,77,"), "{a}");
@@ -631,5 +765,48 @@ mod tests {
         let a_args = ma.args("aac", Path::new("out.m4a")).join(" ");
         assert!(a_args.contains("concat=n=2:v=0:a=1[araw]"), "{a_args}");
         assert_eq!(ma.ext(), "m4a");
+    }
+
+    #[test]
+    fn ass_presets_emit_distinct_styles_and_escape_special_chars() {
+        let cues = vec![crate::media::Cue { start: 1.0, end: 3.5, text: "測試\\N{override}文字".into() }];
+        let mut style = BurnStyle { font: "Noto Sans TC".into(), size: 4.0, margin: 15.0, outline: 3.0, preset: SubtitleStylePreset::ClassicOutline };
+        let classic = ass(&cues, 0.0, 10.0, (1920, 1080), &style).unwrap();
+        assert!(classic.contains("&H00FFFFFF,&H000000FF,&H00000000,&H64000000"));
+        assert!(classic.contains("測試＼Noverride文字"), "escaped backslash & braces: {classic}");
+
+        style.preset = SubtitleStylePreset::BoxedPill;
+        let pill = ass(&cues, 0.0, 10.0, (1920, 1080), &style).unwrap();
+        assert!(pill.contains(",3,6,0,2,"), "BoxedPill uses BorderStyle=3: {pill}");
+
+        style.preset = SubtitleStylePreset::VarietyPop;
+        let pop = ass(&cues, 0.0, 10.0, (1920, 1080), &style).unwrap();
+        assert!(pop.contains("&H0038EBFF,&H000000FF,&H000A0A0A"), "VarietyPop bright yellow: {pop}");
+
+        style.preset = SubtitleStylePreset::CleanCyan;
+        let cyan = ass(&cues, 0.0, 10.0, (1920, 1080), &style).unwrap();
+        assert!(cyan.contains("&H00FFF6D8,&H000000FF,&H0038240E"), "CleanCyan palette: {cyan}");
+    }
+
+    #[test]
+    fn chat_to_ass_overlay_generates_chatbox_style_and_relative_timestamps() {
+        let dir = std::env::temp_dir().join(format!("orangelink-chatass-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let chat_file = dir.join("stream.live_chat.json");
+        let lines = [
+            r#"{"replayChatItemAction":{"videoOffsetTimeMsec":"5000","actions":[{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"authorName":{"simpleText":"Early"},"message":{"runs":[{"text":"before window"}]}}}}}]}}"#,
+            r#"{"replayChatItemAction":{"videoOffsetTimeMsec":"12000","actions":[{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"authorName":{"simpleText":"Alice"},"message":{"runs":[{"text":"草草草"}]}}}}}]}}"#,
+            r#"{"replayChatItemAction":{"videoOffsetTimeMsec":"15000","actions":[{"addChatItemAction":{"item":{"liveChatPaidMessageRenderer":{"authorName":{"simpleText":"Bob"},"purchaseAmountText":{"simpleText":"NT$150"},"message":{"runs":[{"text":"太神啦"}]}}}}}]}}"#,
+            r#"{"replayChatItemAction":{"videoOffsetTimeMsec":"45000","actions":[{"addChatItemAction":{"item":{"liveChatTextMessageRenderer":{"authorName":{"simpleText":"Late"},"message":{"runs":[{"text":"after window"}]}}}}}]}}"#,
+        ]
+        .join("\n");
+        std::fs::write(&chat_file, lines).unwrap();
+
+        let ass_text = chat_to_ass_overlay(&chat_file, 10.0, 30.0, (1920, 1080)).expect("overlay generated");
+        assert!(ass_text.contains("Style: ChatBox,"), "{ass_text}");
+        assert!(ass_text.contains("Dialogue: 1,0:00:02.00,0:00:05.00,ChatBox,,0,0,0,,Alice: 草草草"), "{ass_text}");
+        assert!(ass_text.contains("★[NT$150] Bob: 太神啦"), "{ass_text}");
+        assert!(!ass_text.contains("before window") && !ass_text.contains("after window"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

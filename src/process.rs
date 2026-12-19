@@ -37,6 +37,35 @@ pub fn visible(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
+/// Like `output_or_cancel`, optimised for binary `stdout` pipes (e.g. `rawvideo`
+/// frames) where `stderr` is discarded and line-by-line splitting is unnecessary.
+pub fn raw_output_or_cancel(cmd: &mut Command, cancel: &AtomicBool) -> std::io::Result<Option<Output>> {
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let mut child = cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?;
+    let stdout = child.stdout.take().map(|mut p| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut p, &mut buf);
+            buf
+        })
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break Some(status);
+        }
+        if cancel.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let out = stdout.and_then(|t| t.join().ok()).unwrap_or_default();
+    Ok(status.map(|status| Output { status, stdout: out, stderr: Vec::new() }))
+}
+
 /// Like `Command::output`, but the program is killed, and waited for, as soon as
 /// `cancel` is set: on Windows a program left running keeps its files open.
 /// None when cancelled.

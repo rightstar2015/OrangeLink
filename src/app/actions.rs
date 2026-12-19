@@ -456,13 +456,15 @@ impl App {
                 self.export_premiere_xml(ids);
             }
             Action::ExportPremiereXmlFor(ids) => self.export_premiere_xml(ids),
-            Action::SendToNle { ids, clip } => {
+            Action::SendToNle { ids, clips } => {
                 let Some(lib) = &self.lib else { return };
                 let mut payloads = Vec::new();
-                if let Some((item_id, clip_id)) = clip {
-                    if let Some(it) = lib.items.get(&item_id) {
-                        if let Some(c) = it.clips.iter().find(|c| c.id == clip_id) {
-                            payloads.push(crate::nle::NleClipPayload::from_clip(lib, it, c));
+                if !clips.is_empty() {
+                    for (item_id, clip_id) in clips {
+                        if let Some(it) = lib.items.get(&item_id) {
+                            if let Some(c) = it.clips.iter().find(|c| c.id == clip_id) {
+                                payloads.push(crate::nle::NleClipPayload::from_clip(lib, it, c));
+                            }
                         }
                     }
                 } else {
@@ -481,12 +483,15 @@ impl App {
                         if let Some(job) = &res.bridge_job {
                             crate::log::info("nle", format!("queued {} clip(s) -> {}", res.clip_count, job.display()));
                         }
-                        let used: Vec<String> = req.clips.iter().map(|c| c.item_id.clone()).collect();
+                        let mut used: Vec<String> = req.clips.iter().map(|c| c.item_id.clone()).collect();
+                        used.sort();
+                        used.dedup();
                         self.mark_used(&used);
-                        if let Some(artifact) = res.artifact.filter(|_| matches!(res.target, crate::nle::NleKind::DavinciResolve | crate::nle::NleKind::GenericXml)) {
+                        if let Some(artifact) = res.artifact.filter(|_| !matches!(res.target, crate::nle::NleKind::PremierePro)) {
+                            let btn = if res.target == crate::nle::NleKind::CapCut { t!("開啟草稿資料夾") } else { t!("開啟輸出檔") };
                             self.toast_with(
                                 t!("已透過 NLE 橋接準備 {n} 個素材給 {nle}", n = res.clip_count, nle = res.target.label()),
-                                t!("開啟輸出檔"),
+                                btn,
                                 Action::RevealPath(artifact),
                             );
                         } else {
@@ -506,6 +511,13 @@ impl App {
                     self.toast(t!("已產生 Premiere Pro CEP 擴充面板並開啟資料夾"));
                 }
                 Err(e) => self.toast(t!("無法產生 Premiere CEP 面板：{e}", e)),
+            },
+            Action::AutoInstallPremiereCep => match crate::nle::install_premiere_cep_to_adobe() {
+                Ok(dir) => {
+                    let _ = open::that_detached(&dir);
+                    self.toast(t!("已一鍵安裝 Premiere Pro CEP 面板並啟用 PlayerDebugMode，重開 Premiere 即可使用"));
+                }
+                Err(e) => self.toast(t!("無法自動安裝 Premiere CEP 面板：{e}", e)),
             },
             Action::OpenNleBridgeFolder => {
                 let dir = crate::nle::bridge_dir();
@@ -681,6 +693,16 @@ impl App {
                     self.export_clip(&id, &cid, preset);
                 }
             }
+            Action::SliceRange { id, start, end } => {
+                self.slice_range_to_clipboard(&id, start, end);
+            }
+            Action::CopySlicedPath(path) => {
+                if path.is_file() && crate::clipboard::copy_files(std::slice::from_ref(&path)) {
+                    self.toast(t!("已再次複製區間檔案到剪貼簿"));
+                } else {
+                    self.toast_error(t!("無法複製檔案到剪貼簿"));
+                }
+            }
             Action::ExportClips(id, cids, preset) => {
                 let Some(preset) = self.export_preset(preset) else { return };
                 self.remember_export_preset(&preset.name);
@@ -713,6 +735,69 @@ impl App {
                 self.load_subtitles(&id);
                 self.viewer_tab = ViewerTab::Subtitles;
             }
+            Action::ExportAssSubtitles(id) => {
+                let Some(lib) = &self.lib else { return };
+                let Some(it) = lib.items.get(&id) else { return };
+                let cues = self
+                    .subs
+                    .as_ref()
+                    .filter(|s| s.id == id && !s.cues.is_empty())
+                    .map(|s| s.cues.clone())
+                    .or_else(|| lib.find_subtitle(&id).and_then(|p| media::read_text(&p, 16 << 20)).map(|t| media::parse_cues(&t)))
+                    .unwrap_or_default();
+                let end = it.duration.filter(|d| *d > 0.0).unwrap_or_else(|| cues.iter().map(|c| c.end).fold(0.0_f64, f64::max)).max(1.0);
+                let res = if it.width > 0 && it.height > 0 { (it.width, it.height) } else { (1920, 1080) };
+                let cfg = &self.config;
+                let style = crate::export::BurnStyle {
+                    font: cfg.burn_font.clone(),
+                    size: cfg.burn_size,
+                    margin: cfg.burn_margin,
+                    outline: cfg.burn_outline,
+                    preset: cfg.burn_preset,
+                };
+                let Some(content) = crate::export::ass(&cues, 0.0, end, res, &style) else {
+                    return self.toast(t!("沒有可匯出的字幕內容"));
+                };
+                let default_name = format!("{}.ass", sanitize_file_name(&it.name));
+                let Some(dest) = rfd::FileDialog::new()
+                    .set_title(t!("匯出 ASS 樣式字幕…"))
+                    .set_file_name(&default_name)
+                    .add_filter("ASS", &["ass"])
+                    .save_file()
+                else {
+                    return;
+                };
+                match std::fs::write(&dest, content) {
+                    Ok(()) => self.toast_with(t!("已匯出 ASS 樣式字幕"), t!("在檔案總管中顯示"), Action::RevealPath(dest)),
+                    Err(e) => self.toast_error(t!("無法寫入字幕檔：{e}", e)),
+                }
+            }
+            Action::ExportChatAss(id) => {
+                let Some(lib) = &self.lib else { return };
+                let Some(it) = lib.items.get(&id) else { return };
+                let Some(chat_path) = it.chat_file() else {
+                    return self.toast(t!("找不到聊天室紀錄檔"));
+                };
+                let end = it.duration.filter(|d| *d > 0.0).unwrap_or(24.0 * 3600.0);
+                let res = if it.width > 0 && it.height > 0 { (it.width, it.height) } else { (1920, 1080) };
+                let Some(content) = crate::export::chat_to_ass_overlay(&chat_path, 0.0, end, res) else {
+                    return self.toast(t!("聊天室紀錄中沒有可匯出的訊息"));
+                };
+                let default_name = format!("{}_chat.ass", sanitize_file_name(&it.name));
+                let Some(dest) = rfd::FileDialog::new()
+                    .set_title(t!("匯出聊天室彈幕 (.ass)…"))
+                    .set_file_name(&default_name)
+                    .add_filter("ASS", &["ass"])
+                    .save_file()
+                else {
+                    return;
+                };
+                match std::fs::write(&dest, content) {
+                    Ok(()) => self.toast_with(t!("已匯出聊天室彈幕字幕"), t!("在檔案總管中顯示"), Action::RevealPath(dest)),
+                    Err(e) => self.toast_error(t!("無法寫入字幕檔：{e}", e)),
+                }
+            }
+            Action::PinReference(id) => self.pin_reference(&id, ctx),
             Action::NewField => self.dialog = Some(Dialog::FieldName { rename: None, name: String::new() }),
             Action::RenameField(name) => self.dialog = Some(Dialog::FieldName { rename: Some(name.clone()), name }),
             Action::ConfirmDeleteField(name) => {

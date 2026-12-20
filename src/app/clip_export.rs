@@ -308,3 +308,45 @@ impl App {
     }
 
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selected_audio_track_only_applies_to_open_multitrack_viewer_item() {
+        let mut app = App::with_config(&egui::Context::default(), Config::default());
+        assert_eq!(app.selected_audio_track_for("a"), None);
+        app.viewer = Some(Viewer::new("a".into()));
+        app.audio_track = 2;
+        assert_eq!(app.selected_audio_track_for("a"), None, "single/unknown track count");
+        app.audio_tracks = vec![
+            crate::media::AudioTrackInfo { index: 0, codec: "aac".into(), channels: 2, title: String::new() },
+            crate::media::AudioTrackInfo { index: 1, codec: "aac".into(), channels: 2, title: String::new() },
+            crate::media::AudioTrackInfo { index: 2, codec: "aac".into(), channels: 2, title: String::new() },
+        ];
+        assert_eq!(app.selected_audio_track_for("a"), Some(2));
+        assert_eq!(app.selected_audio_track_for("b"), None);
+    }
+
+    #[test]
+    fn temp_file_guard_deletes_file_on_drop_and_panic() {
+        let p1 = std::env::temp_dir().join(format!("orangelink-guard-drop-{}.ass", crate::model::new_id()));
+        std::fs::write(&p1, "x").unwrap();
+        {
+            let _g = TempFileGuard(Some(p1.clone()));
+            assert!(p1.exists());
+        }
+        assert!(!p1.exists());
+
+        let p2 = std::env::temp_dir().join(format!("orangelink-guard-panic-{}.ass", crate::model::new_id()));
+        std::fs::write(&p2, "y").unwrap();
+        let p2_clone = p2.clone();
+        let res = std::panic::catch_unwind(move || {
+            let _g = TempFileGuard(Some(p2_clone));
+            panic!("simulated export panic");
+        });
+        assert!(res.is_err());
+        assert!(!p2.exists());
+    }
+}

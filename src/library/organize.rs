@@ -486,3 +486,105 @@ impl Library {
     }
 
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(id: &str) -> Item {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "name": id, "file_name": format!("{id}.png"), "ext": "png",
+            "kind": "image", "size": 10, "width": 100, "height": 100, "added_at": 0, "modified_at": 0
+        }))
+        .unwrap()
+    }
+
+    fn temp_lib(tag: &str) -> (PathBuf, Library) {
+        let root = std::env::temp_dir().join(format!("orangelink-org-{tag}-{}", new_id()));
+        let lib = Library::create(&root).unwrap();
+        (root, lib)
+    }
+
+    #[test]
+    fn move_folder_blocks_self_and_descendant_cycles() {
+        let (root, mut lib) = temp_lib("move");
+        let a = lib.add_folder("A", None);
+        let b = lib.add_folder("B", Some(a.clone()));
+        let c = lib.add_folder("C", Some(b.clone()));
+        let d = lib.add_folder("D", None);
+        assert!(!lib.move_folder(&a, Some(a.clone())), "cannot move into self");
+        assert!(!lib.move_folder(&a, Some(b.clone())), "cannot move into child");
+        assert!(!lib.move_folder(&a, Some(c.clone())), "cannot move into grandchild");
+        assert!(lib.move_folder(&a, Some(d.clone())), "valid reparenting succeeds");
+        assert_eq!(lib.meta.folders.iter().find(|f| f.id == a).unwrap().parent.as_deref(), Some(d.as_str()));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_folder_clears_item_membership_and_removes_descendants() {
+        let (root, mut lib) = temp_lib("del");
+        let parent = lib.add_folder("Parent", None);
+        let child = lib.add_folder("Child", Some(parent.clone()));
+        let other = lib.add_folder("Other", None);
+        let mut it = test_item("i1");
+        it.folders = vec![parent.clone(), child.clone(), other.clone()];
+        lib.insert_item(it);
+        lib.delete_folder(&parent);
+        assert!(lib.folder_name(&parent).is_none());
+        assert!(lib.folder_name(&child).is_none());
+        assert_eq!(lib.items["i1"].folders, vec![other]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_and_delete_tag_merges_duplicates_and_cleans_tag_groups() {
+        let (root, mut lib) = temp_lib("tag");
+        let g = lib.add_tag_group("Group");
+        lib.set_tag_group("old", Some(&g));
+        lib.set_tag_group("new", Some(&g));
+        let mut it = test_item("i1");
+        it.tags = vec!["old".into(), "new".into(), "keep".into()];
+        lib.insert_item(it);
+        lib.rename_tag("old", "new");
+        assert_eq!(lib.items["i1"].tags, vec!["new", "keep"]);
+        assert_eq!(lib.meta.tag_groups[0].tags, vec!["new"]);
+        lib.delete_tag("new");
+        assert_eq!(lib.items["i1"].tags, vec!["keep"]);
+        assert!(lib.meta.tag_groups[0].tags.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn custom_fields_add_rename_and_delete_update_items() {
+        let (root, mut lib) = temp_lib("field");
+        assert!(!lib.add_field("   "));
+        assert!(lib.add_field("Client"));
+        assert!(lib.add_field("Client"));
+        assert_eq!(lib.meta.fields.len(), 1);
+        let mut it = test_item("i1");
+        it.fields.insert("Client".into(), "Acme".into());
+        lib.insert_item(it);
+        lib.rename_field("Client", "Studio");
+        assert_eq!(lib.meta.fields, vec!["Studio"]);
+        assert_eq!(lib.items["i1"].fields.get("Studio").map(String::as_str), Some("Acme"));
+        assert!(!lib.items["i1"].fields.contains_key("Client"));
+        lib.delete_field("Studio");
+        assert!(lib.meta.fields.is_empty());
+        assert!(lib.items["i1"].fields.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn link_items_is_symmetric_and_ignores_self_or_duplicates() {
+        let (root, mut lib) = temp_lib("link");
+        lib.insert_item(test_item("a"));
+        lib.insert_item(test_item("b"));
+        assert!(!lib.link_items("a", "a"));
+        assert!(!lib.link_items("a", "missing"));
+        assert!(lib.link_items("a", "b"));
+        assert!(lib.link_items("a", "b"), "idempotent for already-linked distinct items");
+        assert_eq!(lib.linked("a").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
+        assert_eq!(lib.linked("b").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

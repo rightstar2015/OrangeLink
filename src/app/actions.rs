@@ -986,3 +986,35 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggle_section_and_set_rating_actions_update_state() {
+        let root = std::env::temp_dir().join(format!("orangelink-actions-{}", crate::model::new_id()));
+        let mut lib = Library::create(&root).unwrap();
+        let it: Item = serde_json::from_value(serde_json::json!({
+            "id": "i1", "name": "clip", "file_name": "clip.mp4", "ext": "mp4",
+            "kind": "video", "size": 100, "width": 1280, "height": 720, "added_at": 0, "modified_at": 0
+        }))
+        .unwrap();
+        lib.insert_item(it);
+        let ctx = egui::Context::default();
+        let mut app = App::with_config(&ctx, Config::default());
+        app.lib = Some(lib);
+
+        app.act(Action::ToggleSection("tags".into()));
+        app.act(Action::SetRating(vec!["i1".into()], 4));
+        app.process_actions(&ctx);
+        assert!(app.config.collapsed_sections.iter().any(|s| s == "tags"));
+        assert_eq!(app.lib.as_ref().unwrap().items["i1"].rating, 4);
+
+        app.act(Action::ToggleSection("tags".into()));
+        app.process_actions(&ctx);
+        assert!(!app.config.collapsed_sections.iter().any(|s| s == "tags"));
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

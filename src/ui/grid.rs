@@ -373,7 +373,7 @@ impl App {
         }
 
         ui.spacing_mut().item_spacing = vec2(gap, gap);
-        let lib = self.lib.as_ref().unwrap();
+        let Some(lib) = self.lib.as_ref() else { return };
         let out = scroll.show_viewport(ui, |ui, viewport| {
             ui.set_height(total_h);
             let origin = ui.min_rect().min;

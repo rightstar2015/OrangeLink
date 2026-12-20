@@ -357,3 +357,40 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batch_rename_preview_and_apply_substitutes_tokens_and_records_undo() {
+        let root = std::env::temp_dir().join(format!("orangelink-rename-{}", crate::model::new_id()));
+        let mut lib = Library::create(&root).unwrap();
+        let it: Item = serde_json::from_value(serde_json::json!({
+            "id": "i1", "name": "raw_clip", "file_name": "raw_clip.mp4", "ext": "mp4",
+            "kind": "video", "size": 100, "width": 1920, "height": 1080, "added_at": 0, "modified_at": 0
+        }))
+        .unwrap();
+        lib.insert_item(it);
+        let mut app = App::with_config(&egui::Context::default(), Config::default());
+        app.lib = Some(lib);
+        let preview = app.batch_rename_preview(&["i1".into()], "{name}_{n}_{w}x{h}.{ext}", 1, "raw", "cut");
+        assert_eq!(preview, vec![("i1".into(), "raw_clip".into(), "cut_clip_01_1920x1080.mp4".into())]);
+        app.apply_batch_rename(vec!["i1".into()], "{name}_{n}".into(), 3, "raw".into(), "fin".into());
+        assert_eq!(app.lib.as_ref().unwrap().items["i1"].name, "fin_clip_03");
+        app.restore_items(false);
+        assert_eq!(app.lib.as_ref().unwrap().items["i1"].name, "raw_clip");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn originals_policy_maps_config_flags() {
+        let mut cfg = Config { delete_linked_originals: false, originals_to_recycle_bin: true, ..Default::default() };
+        assert!(matches!(originals_policy(&cfg), Originals::Keep));
+        cfg.delete_linked_originals = true;
+        assert!(matches!(originals_policy(&cfg), Originals::RecycleBin));
+        cfg.originals_to_recycle_bin = false;
+        assert!(matches!(originals_policy(&cfg), Originals::Erase));
+    }
+}

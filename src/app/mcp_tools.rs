@@ -368,7 +368,9 @@ impl App {
     }
 
     fn mcp_dispatch(&mut self, name: &str, args: &Value) -> ToolOutput {
-        let lib = self.lib.as_ref().expect("checked by caller");
+        let Some(lib) = self.lib.as_ref() else {
+            return ToolOutput::error("尚未開啟資源庫");
+        };
         let existing = |ids: &[String]| -> Vec<String> { ids.iter().filter(|id| lib.items.contains_key(*id)).cloned().collect() };
         match name {
             "library_info" => {
@@ -844,7 +846,9 @@ impl App {
                     return ToolOutput::error("需要 name（名稱不能只有空白或控制字元）");
                 };
                 let parent = str_arg(args, "parent_id").filter(|p| lib.folder_name(p).is_some()).map(str::to_string);
-                let lib = self.lib.as_mut().expect("open");
+                let Some(lib) = self.lib.as_mut() else {
+                    return ToolOutput::error("尚未開啟資源庫");
+                };
                 let id = lib.add_folder(&fname, parent);
                 ToolOutput::text(format!("已建立資料夾「{fname}」\nfolder_id: {id}"))
             }
@@ -857,7 +861,10 @@ impl App {
                     let Some(new) = str_arg(args, "name").and_then(|n| clean_text(n, NAME_MAX)) else {
                         return ToolOutput::error("需要 name（名稱不能只有空白或控制字元）");
                     };
-                    self.lib.as_mut().expect("open").rename_folder(&folder, &new);
+                    let Some(lib) = self.lib.as_mut() else {
+                        return ToolOutput::error("尚未開啟資源庫");
+                    };
+                    lib.rename_folder(&folder, &new);
                     return ToolOutput::text(format!("已將資料夾「{old}」重新命名為「{new}」"));
                 }
                 let used = lib.items.values().any(|i| i.folders.contains(&folder));
@@ -865,7 +872,10 @@ impl App {
                 if used || has_children {
                     return ToolOutput::error(format!("資料夾「{old}」不是空的（有項目或子資料夾），不會刪除"));
                 }
-                self.lib.as_mut().expect("open").delete_folder(&folder);
+                let Some(lib) = self.lib.as_mut() else {
+                    return ToolOutput::error("尚未開啟資源庫");
+                };
+                lib.delete_folder(&folder);
                 if self.view == View::Folder(folder) {
                     self.view = View::All;
                 }
@@ -906,7 +916,9 @@ impl App {
                     return ToolOutput::error("至少需要一個條件（query、tags、kind 或 min_rating）");
                 }
                 let parent = str_arg(args, "parent_id").filter(|p| lib.smart_folder(p).is_some_and(|s| s.group)).map(str::to_string);
-                let lib = self.lib.as_mut().expect("open");
+                let Some(lib) = self.lib.as_mut() else {
+                    return ToolOutput::error("尚未開啟資源庫");
+                };
                 let id = lib.add_smart_folder(&sname, filter, parent, false);
                 ToolOutput::text(format!("已建立智慧資料夾「{sname}」\nsmart_folder_id: {id}"))
             }

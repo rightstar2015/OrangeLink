@@ -91,7 +91,7 @@ impl App {
             .default_width(230.0)
             .width_range(180.0..=420.0)
             .show(ctx, |ui| {
-                let lib = self.lib.as_ref().unwrap();
+                let Some(lib) = self.lib.as_ref() else { return };
                 ui.add_space(6.0);
                 // The library's name opens what can be done with the library; the
                 // help menu sits at the bottom.

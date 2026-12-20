@@ -652,20 +652,20 @@ pub fn chat_lines(json_lines: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every chat message once, in recording order.
-pub fn chat_messages(json_lines: &str) -> Vec<ChatMessage> {
-    const KINDS: [&str; 5] = [
-        "liveChatTextMessageRenderer",
-        "liveChatPaidMessageRenderer",
-        "liveChatPaidStickerRenderer",
-        "liveChatMembershipItemRenderer",
-        "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer",
-    ];
+const CHAT_KINDS: [&str; 5] = [
+    "liveChatTextMessageRenderer",
+    "liveChatPaidMessageRenderer",
+    "liveChatPaidStickerRenderer",
+    "liveChatMembershipItemRenderer",
+    "liveChatSponsorshipsGiftPurchaseAnnouncementRenderer",
+];
+
+fn extract_chat_line(raw: &str, seen: &mut std::collections::HashSet<String>, messages: &mut Vec<ChatMessage>) -> Option<i64> {
     fn walk<'a>(v: &'a Value, out: &mut Vec<(&'a str, &'a Value)>) {
         match v {
             Value::Object(map) => {
                 for (k, child) in map {
-                    if KINDS.contains(&k.as_str()) {
+                    if CHAT_KINDS.contains(&k.as_str()) {
                         out.push((k.as_str(), child));
                     } else if k != "addLiveChatTickerItemAction" {
                         // The ticker repeats a paid message already in the chat itself.
@@ -677,45 +677,83 @@ pub fn chat_messages(json_lines: &str) -> Vec<ChatMessage> {
             _ => {}
         }
     }
+    let v = serde_json::from_str::<Value>(raw).ok()?;
+    let offset = v
+        .pointer("/replayChatItemAction/videoOffsetTimeMsec")
+        .and_then(|o| o.as_str().and_then(|s| s.parse().ok()).or_else(|| o.as_i64()));
+    let mut found = Vec::new();
+    walk(&v, &mut found);
+    for (kind, r) in found {
+        if let Some(id) = r.get("id").and_then(Value::as_str) {
+            if !seen.insert(id.to_string()) {
+                continue;
+            }
+        }
+        let time = r
+            .pointer("/timestampText/simpleText")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| offset.map(fmt_offset))
+            .unwrap_or_default();
+        let gift = r.pointer("/header/liveChatSponsorshipsHeaderRenderer");
+        let author = gift.unwrap_or(r).get("authorName").map(text_of).unwrap_or_default();
+        let mut msg = r.get("message").map(text_of).unwrap_or_default();
+        match kind {
+            "liveChatMembershipItemRenderer" => {
+                let sub = r.get("headerSubtext").map(text_of).unwrap_or_default();
+                msg = [sub, msg].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+            }
+            "liveChatPaidStickerRenderer" => msg = "（貼圖）".to_string(),
+            _ => {}
+        }
+        if let Some(text) = gift.and_then(|g| g.get("primaryText")) {
+            msg = text_of(text);
+        }
+        let paid = r.get("purchaseAmountText").map(text_of).filter(|s| !s.is_empty());
+        let special = kind != "liveChatTextMessageRenderer";
+        messages.push(ChatMessage { offset_ms: offset, time, author, text: msg, paid, special });
+    }
+    offset
+}
+
+/// Every chat message once, in recording order.
+pub fn chat_messages(json_lines: &str) -> Vec<ChatMessage> {
     let mut messages = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for raw in json_lines.lines().filter(|l| !l.trim().is_empty()) {
-        let Ok(v) = serde_json::from_str::<Value>(raw) else { continue };
+        extract_chat_line(raw, &mut seen, &mut messages);
+    }
+    messages
+}
+
+/// Streams a `.live_chat.json` line-by-line and returns only messages near `[start_sec..end_sec]`.
+/// Stops early once replay offsets pass `end_sec + 60s`.
+pub fn chat_messages_in_range(path: &Path, start_sec: f64, end_sec: f64) -> Vec<ChatMessage> {
+    use std::io::BufRead;
+    let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
+    let min_ms = ((start_sec - 5.0).max(0.0) * 1000.0) as i64;
+    let max_ms = ((end_sec + 5.0).max(0.0) * 1000.0) as i64;
+    let stop_ms = ((end_sec + 60.0).max(0.0) * 1000.0) as i64;
+    let mut messages = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for line in std::io::BufReader::new(file).lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(trimmed) else { continue };
         let offset = v
             .pointer("/replayChatItemAction/videoOffsetTimeMsec")
             .and_then(|o| o.as_str().and_then(|s| s.parse().ok()).or_else(|| o.as_i64()));
-        let mut found = Vec::new();
-        walk(&v, &mut found);
-        for (kind, r) in found {
-            if let Some(id) = r.get("id").and_then(Value::as_str) {
-                if !seen.insert(id.to_string()) {
-                    continue;
-                }
+        if let Some(ms) = offset {
+            if ms > stop_ms {
+                break;
             }
-            let time = r
-                .pointer("/timestampText/simpleText")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-                .or_else(|| offset.map(fmt_offset))
-                .unwrap_or_default();
-            let gift = r.pointer("/header/liveChatSponsorshipsHeaderRenderer");
-            let author = gift.unwrap_or(r).get("authorName").map(text_of).unwrap_or_default();
-            let mut msg = r.get("message").map(text_of).unwrap_or_default();
-            match kind {
-                "liveChatMembershipItemRenderer" => {
-                    let sub = r.get("headerSubtext").map(text_of).unwrap_or_default();
-                    msg = [sub, msg].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
-                }
-                "liveChatPaidStickerRenderer" => msg = "（貼圖）".to_string(),
-                _ => {}
+            if ms < min_ms || ms > max_ms {
+                continue;
             }
-            if let Some(text) = gift.and_then(|g| g.get("primaryText")) {
-                msg = text_of(text);
-            }
-            let paid = r.get("purchaseAmountText").map(text_of).filter(|s| !s.is_empty());
-            let special = kind != "liveChatTextMessageRenderer";
-            messages.push(ChatMessage { offset_ms: offset, time, author, text: msg, paid, special });
         }
+        extract_chat_line(trimmed, &mut seen, &mut messages);
     }
     messages
 }
@@ -920,6 +958,22 @@ short  yt-dlp_x86.exe
 {"replayChatItemAction":{"actions":[{"addChatItemAction":{"item":{"liveChatPaidMessageRenderer":{"message":{"runs":[{"text":"加油"}]},"authorName":{"simpleText":"阿華"},"purchaseAmountText":{"simpleText":"NT$150.00"}}}}}],"videoOffsetTimeMsec":"3725000"}}
 not json"#;
         assert_eq!(chat_lines(text), vec!["[1:05] 小明：晚安 :wave:", "[1:02:05] 阿華：加油〔Super Chat NT$150.00〕"]);
+    }
+
+    #[test]
+    fn chat_messages_in_range_streams_and_prunes_outside_window() {
+        let path = std::env::temp_dir().join(format!("orangelink-chat-range-{}.live_chat.json", crate::model::new_id()));
+        let make = |id: &str, ms: i64, text: &str| {
+            format!(
+                r#"{{"replayChatItemAction":{{"actions":[{{"addChatItemAction":{{"item":{{"liveChatTextMessageRenderer":{{"id":"{id}","message":{{"runs":[{{"text":"{text}"}}]}},"authorName":{{"simpleText":"u"}}}}}}}}}}],"videoOffsetTimeMsec":"{ms}"}}}}"#
+            )
+        };
+        let body = [make("m1", 1_000, "early"), make("m2", 15_000, "in-1"), make("m3", 25_000, "in-2"), make("m4", 500_000, "late")].join("\n");
+        std::fs::write(&path, body).unwrap();
+        let got = chat_messages_in_range(&path, 10.0, 30.0);
+        let texts: Vec<&str> = got.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, vec!["in-1", "in-2"]);
+        let _ = std::fs::remove_file(&path);
     }
 }
 

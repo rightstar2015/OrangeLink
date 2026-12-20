@@ -109,12 +109,12 @@ impl Cmp {
 /// long subtitle transcripts while typing in the search box or counting smart folders.
 #[derive(Default)]
 pub struct SearchIndex {
+    lib_root: Option<std::path::PathBuf>,
     revision: Option<u64>,
     entries: HashMap<String, IndexedItem>,
 }
 
 pub struct IndexedItem {
-    signature: (i64, usize, usize, usize, usize, usize, usize),
     /// NUL-separated lowercased searchable text (`name\0annotation\0url\0ext\0tags\0fields\0clips\0subtitles`).
     haystack: String,
     tags_lower: Vec<String>,
@@ -122,18 +122,6 @@ pub struct IndexedItem {
 }
 
 impl IndexedItem {
-    fn sig(it: &Item) -> (i64, usize, usize, usize, usize, usize, usize) {
-        (
-            it.modified_at,
-            it.name.len(),
-            it.annotation.len(),
-            it.tags.len(),
-            it.fields.len(),
-            it.clips.len(),
-            it.text.as_ref().map_or(0, String::len),
-        )
-    }
-
     fn build(it: &Item) -> Self {
         let sub_len = it.text.as_ref().map_or(0, String::len);
         let mut hay = String::with_capacity(it.name.len() + it.annotation.len() + it.url.len() + sub_len + 64);
@@ -168,7 +156,6 @@ impl IndexedItem {
             hay.push_str(&txt.to_lowercase());
         }
         Self {
-            signature: Self::sig(it),
             haystack: hay,
             tags_lower,
             fields_lower,
@@ -178,17 +165,31 @@ impl IndexedItem {
 
 impl SearchIndex {
     pub fn sync(&mut self, lib: &crate::library::Library) {
-        if self.revision == Some(lib.revision) {
+        let same_lib = self.lib_root.as_deref() == Some(lib.root.as_path());
+        if same_lib && self.revision == Some(lib.revision) {
             return;
         }
-        self.entries.retain(|id, _| lib.items.contains_key(id));
-        for (id, it) in &lib.items {
-            let sig = IndexedItem::sig(it);
-            let needs_rebuild = self.entries.get(id).is_none_or(|e| e.signature != sig);
-            if needs_rebuild {
-                self.entries.insert(id.clone(), IndexedItem::build(it));
+        if same_lib {
+            if let Some(prev) = self.revision {
+                if let Some(changed) = lib.index_changes_since(prev) {
+                    for id in changed {
+                        if let Some(it) = lib.items.get(id) {
+                            self.entries.insert(id.to_string(), IndexedItem::build(it));
+                        } else {
+                            self.entries.remove(id);
+                        }
+                    }
+                    self.revision = Some(lib.revision);
+                    return;
+                }
             }
         }
+        self.entries.clear();
+        self.entries.reserve(lib.items.len());
+        for (id, it) in &lib.items {
+            self.entries.insert(id.clone(), IndexedItem::build(it));
+        }
+        self.lib_root = Some(lib.root.clone());
         self.revision = Some(lib.revision);
     }
 
@@ -822,6 +823,46 @@ mod tests {
         let it = &lib.items["Alpha"];
         let c = Criteria::new(&SavedFilter { search: "#精華".into(), ..Default::default() });
         assert!(c.matches_with_index(it, idx.get(&it.id)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn search_index_updates_on_equal_length_same_ms_url_and_ext_edits_and_deletes() {
+        let root = std::env::temp_dir().join(format!("orangelink-sidx-eq-{}", crate::model::new_id()));
+        let mut lib = crate::library::Library::create(&root).unwrap();
+        let mut a = item("Alpha", "mp4", &["tag1"], 4, Some(10.0), 1920, 1080);
+        a.url = "https://example.com/aaa".into();
+        lib.insert_item(a);
+
+        let mut idx = SearchIndex::default();
+        idx.sync(&lib);
+        let hit = |idx: &SearchIndex, lib: &crate::library::Library, q: &str| {
+            let it = &lib.items["Alpha"];
+            let c = Criteria::new(&SavedFilter { search: q.into(), ..Default::default() });
+            c.matches_with_index(it, idx.get(&it.id))
+        };
+        assert!(hit(&idx, &lib, "alpha") && hit(&idx, &lib, "aaa") && hit(&idx, &lib, "mp4") && hit(&idx, &lib, "#tag1"));
+
+        // Equal-length replacements for name, url, ext, and tag with the same timestamp.
+        let prev_ts = lib.items["Alpha"].modified_at;
+        {
+            let it = lib.items.get_mut("Alpha").unwrap();
+            it.name = "Brava".into();
+            it.url = "https://example.com/bbb".into();
+            it.ext = "mkv".into();
+            it.tags = vec!["tag2".into()];
+        }
+        lib.touch("Alpha");
+        lib.items.get_mut("Alpha").unwrap().modified_at = prev_ts;
+        idx.sync(&lib);
+        assert!(!hit(&idx, &lib, "alpha") && hit(&idx, &lib, "brava"));
+        assert!(!hit(&idx, &lib, "aaa") && hit(&idx, &lib, "bbb"));
+        assert!(!hit(&idx, &lib, "mp4") && hit(&idx, &lib, "mkv"));
+        assert!(!hit(&idx, &lib, "#tag1") && hit(&idx, &lib, "#tag2"));
+
+        lib.delete_forever(&["Alpha".to_string()], crate::library::Originals::Keep);
+        idx.sync(&lib);
+        assert!(idx.get("Alpha").is_none());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

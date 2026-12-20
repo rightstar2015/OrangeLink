@@ -23,6 +23,8 @@ jobs:
       contents: read
     env:
       TAG: ${{ github.ref_name }}
+      # A test that needs FFmpeg fails instead of skipping (see media::ffmpeg_for_test).
+      ORANGELINK_REQUIRE_FFMPEG: "1"
       # Rust writes source paths into the exe (panic messages). Replace the
       # checkout and the runner's home (cargo's registry) so the zip carries
       # no build-machine paths.
@@ -46,6 +48,17 @@ jobs:
         run: |
           $version = (cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages[0].version
           if ("v$version" -cne $env:TAG) { throw "Cargo.toml is $version, the tag is $env:TAG" }
+
+      # Chocolatey puts small launcher exes on PATH; the tests stop FFmpeg
+      # midway, and stopping a launcher leaves the real FFmpeg running. Put the
+      # real binaries first.
+      - name: Install FFmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $bin = Get-ChildItem C:\ProgramData\chocolatey\lib\ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $bin.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          & (Join-Path $bin.DirectoryName ffmpeg.exe) -version | Select-Object -First 1
 
       - name: Build and test
         run: |

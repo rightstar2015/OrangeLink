@@ -93,6 +93,12 @@ pub struct Library {
     /// Last seen `(mtime_ns, byte_len)` of each item's `metadata.json`, for `items-cache.json`.
     meta_stamps: HashMap<String, (u128, u64)>,
     cache_dirty: bool,
+    cache_dirty_since: Option<std::time::Instant>,
+    cache_write_seq: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Bounded `(revision, item_id)` log for O(1) incremental `SearchIndex` updates.
+    index_log: Vec<(u64, String)>,
+    /// Revisions below this must trigger a full `SearchIndex` rebuild.
+    index_reset_rev: u64,
 }
 
 pub struct Unreadable {
@@ -413,6 +419,10 @@ impl Library {
             last_backup: None,
             meta_stamps: HashMap::new(),
             cache_dirty: false,
+            cache_dirty_since: None,
+            cache_write_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            index_log: Vec::new(),
+            index_reset_rev: 0,
         })
     }
 
@@ -501,6 +511,10 @@ impl Library {
             last_backup: None,
             meta_stamps,
             cache_dirty,
+            cache_dirty_since: cache_dirty.then(std::time::Instant::now),
+            cache_write_seq: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            index_log: Vec::new(),
+            index_reset_rev: 0,
         };
         lib.refresh_missing();
         if repair_folder_tree(&mut lib.meta.folders) {
@@ -527,6 +541,77 @@ impl Library {
         Ok(lib)
     }
 
+    fn mark_cache_dirty(&mut self) {
+        self.cache_dirty = true;
+        self.cache_dirty_since.get_or_insert_with(std::time::Instant::now);
+        self.cache_write_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn record_index_change(&mut self, id: &str) {
+        const MAX_INDEX_LOG: usize = 4096;
+        if self.index_log.len() >= MAX_INDEX_LOG {
+            self.index_log.clear();
+            self.index_reset_rev = self.revision;
+        } else {
+            self.index_log.push((self.revision, id.to_string()));
+        }
+    }
+
+    fn reset_index_log(&mut self) {
+        self.index_log.clear();
+        self.index_reset_rev = self.revision;
+    }
+
+    /// Item IDs changed strictly after `rev`, or `None` if a full rebuild is required.
+    pub fn index_changes_since(&self, rev: u64) -> Option<impl Iterator<Item = &str> + '_> {
+        if rev < self.index_reset_rev {
+            return None;
+        }
+        Some(self.index_log.iter().filter(move |(r, _)| *r > rev).map(|(_, id)| id.as_str()))
+    }
+
+    /// Synchronously writes `items-cache.json` when dirty and clean (for library open/switch/exit).
+    pub fn flush_items_cache(&mut self) {
+        self.refresh_items_cache_if_needed();
+    }
+
+    /// Spawns a background write of `items-cache.json` once the cache has stayed dirty
+    /// for at least `idle`, keeping the 2-second UI `flush()` free of whole-library I/O.
+    pub fn maybe_spawn_items_cache_write(&mut self, idle: std::time::Duration) {
+        if !self.cache_dirty || !self.dirty.is_empty() || !self.unreadable.is_empty() {
+            return;
+        }
+        if self.cache_dirty_since.is_some_and(|t| t.elapsed() < idle) {
+            return;
+        }
+        let entries: Vec<CachedItemEntry> = self
+            .items
+            .values()
+            .filter_map(|it| {
+                let (mtime_ns, len) = *self.meta_stamps.get(&it.id)?;
+                (mtime_ns > 0).then(|| CachedItemEntry { mtime_ns, len, item: it.clone() })
+            })
+            .collect();
+        if entries.len() != self.items.len() {
+            return;
+        }
+        let seq = self.cache_write_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        self.cache_dirty = false;
+        self.cache_dirty_since = None;
+        let seq_arc = self.cache_write_seq.clone();
+        let path = self.root.join(ITEMS_CACHE_FILE);
+        std::thread::spawn(move || {
+            if seq_arc.load(std::sync::atomic::Ordering::SeqCst) != seq {
+                return;
+            }
+            if let Ok(bytes) = serde_json::to_vec(&ItemsCache { version: ITEMS_CACHE_VERSION, entries }) {
+                if seq_arc.load(std::sync::atomic::Ordering::SeqCst) == seq {
+                    let _ = write_file(&path, &bytes, false);
+                }
+            }
+        });
+    }
+
     /// Best-effort disposable snapshot write (`items-cache.json`) when all items are clean.
     fn refresh_items_cache_if_needed(&mut self) {
         if !self.cache_dirty || !self.dirty.is_empty() || !self.unreadable.is_empty() {
@@ -543,7 +628,9 @@ impl Library {
         if entries.len() == self.items.len() {
             if let Ok(bytes) = serde_json::to_vec(&ItemsCache { version: ITEMS_CACHE_VERSION, entries }) {
                 if write_file(&self.root.join(ITEMS_CACHE_FILE), &bytes, false).is_ok() {
+                    self.cache_write_seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     self.cache_dirty = false;
+                    self.cache_dirty_since = None;
                 }
             }
         }
@@ -580,10 +667,12 @@ impl Library {
         if let Ok(m) = fs::metadata(&meta_path).ok().filter(fs::Metadata::is_file).ok_or(()) {
             self.meta_stamps.insert(item.id.clone(), file_stamp(&m));
         }
-        self.items.insert(item.id.clone(), item);
-        self.cache_dirty = true;
+        let id = item.id.clone();
+        self.items.insert(id.clone(), item);
+        self.mark_cache_dirty();
         self.changed_since_backup = true;
         self.revision += 1;
+        self.record_index_change(&id);
     }
 
     pub fn touch_meta(&mut self) {
@@ -698,6 +787,7 @@ impl Library {
         self.capture(&in_missing);
         self.drop_missing_folders();
         self.touch_meta();
+        self.reset_index_log();
         let flushed = self.flush();
         // Linked items now point where they did then, which may be gone (or back); this
         // runs even when the write failed, because the items are already swapped.
@@ -753,6 +843,7 @@ impl Library {
         }
         if changed > 0 {
             self.revision += 1;
+            self.reset_index_log();
         }
         changed
     }
@@ -797,6 +888,7 @@ impl Library {
         }
         // The backup can be older than a folder's deletion.
         self.drop_missing_folders();
+        self.reset_index_log();
         self.flush()?;
         self.refresh_missing();
         Ok((restored, wanted.len()))
@@ -869,6 +961,7 @@ impl Library {
             item.modified_at = now_ms();
             self.dirty.insert(id.to_string());
             self.revision += 1;
+            self.record_index_change(id);
         }
     }
 
@@ -892,7 +985,7 @@ impl Library {
                         if let Ok(m) = fs::metadata(&meta_path) {
                             self.meta_stamps.insert(id, file_stamp(&m));
                         }
-                        self.cache_dirty = true;
+                        self.mark_cache_dirty();
                     }
                     Err(e) => failed.push((id, e)),
                 }
@@ -908,7 +1001,6 @@ impl Library {
             }
         }
         if failed.is_empty() && meta_error.is_none() {
-            self.refresh_items_cache_if_needed();
             return Ok(());
         }
         let mut parts = Vec::new();
@@ -1006,14 +1098,14 @@ impl Library {
                     crate::log::error("delete", format!("無法刪除 {}：{e}", dir.display()));
                 }
                 self.revision += 1;
+                self.record_index_change(id);
             }
             self.dirty.remove(id);
             self.missing.remove(id);
             if self.meta_stamps.remove(id).is_some() {
-                self.cache_dirty = true;
+                self.mark_cache_dirty();
             }
         }
-        self.refresh_items_cache_if_needed();
         failed
     }
 
@@ -1682,7 +1774,9 @@ mod tests {
             lib.touch(id);
         }
         lib.flush().unwrap();
-        assert!(root.join(ITEMS_CACHE_FILE).is_file(), "flush writes items-cache.json");
+        assert!(!root.join(ITEMS_CACHE_FILE).exists(), "flush defers items-cache.json off the UI hot path");
+        lib.flush_items_cache();
+        assert!(root.join(ITEMS_CACHE_FILE).is_file(), "flush_items_cache writes items-cache.json");
         drop(lib);
 
         // 1. Clean reopen hits items-cache.json and loads both items.

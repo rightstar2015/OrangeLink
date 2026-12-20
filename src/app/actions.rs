@@ -487,7 +487,14 @@ impl App {
                         used.sort();
                         used.dedup();
                         self.mark_used(&used);
-                        if let Some(artifact) = res.artifact.filter(|_| !matches!(res.target, crate::nle::NleKind::PremierePro)) {
+                        if let Some(py) = res.companion_script {
+                            let label = py.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            self.toast_with(
+                                format!("{}（{label}）", t!("已透過 NLE 橋接準備 {n} 個素材給 {nle}", n = res.clip_count, nle = res.target.label())),
+                                t!("開啟輸出檔"),
+                                Action::RevealPath(py),
+                            );
+                        } else if let Some(artifact) = res.artifact.filter(|_| !matches!(res.target, crate::nle::NleKind::PremierePro)) {
                             let btn = if res.target == crate::nle::NleKind::CapCut { t!("開啟草稿資料夾") } else { t!("開啟輸出檔") };
                             self.toast_with(
                                 t!("已透過 NLE 橋接準備 {n} 個素材給 {nle}", n = res.clip_count, nle = res.target.label()),
@@ -512,13 +519,18 @@ impl App {
                 }
                 Err(e) => self.toast(t!("無法產生 Premiere CEP 面板：{e}", e)),
             },
-            Action::AutoInstallPremiereCep => match crate::nle::install_premiere_cep_to_adobe() {
-                Ok(dir) => {
-                    let _ = open::that_detached(&dir);
-                    self.toast(t!("已一鍵安裝 Premiere Pro CEP 面板並啟用 PlayerDebugMode，重開 Premiere 即可使用"));
+            Action::AutoInstallPremiereCep => {
+                if self.cep_install_rx.is_some() {
+                    return;
                 }
-                Err(e) => self.toast(t!("無法自動安裝 Premiere CEP 面板：{e}", e)),
-            },
+                let (tx, rx) = std::sync::mpsc::channel();
+                let ctx = self.egui_ctx.clone();
+                std::thread::spawn(move || {
+                    let _ = tx.send(crate::nle::install_premiere_cep_to_adobe());
+                    ctx.request_repaint();
+                });
+                self.cep_install_rx = Some(rx);
+            }
             Action::OpenNleBridgeFolder => {
                 let dir = crate::nle::bridge_dir();
                 let _ = std::fs::create_dir_all(&dir);
@@ -708,13 +720,14 @@ impl App {
                 self.remember_export_preset(&preset.name);
                 let n = cids.len();
                 let mut cids = cids.into_iter();
+                let audio_track = self.selected_audio_track_for(&id);
                 // In list order: the first starts now unless an export is running.
                 if self.clips.rx.is_none() {
                     let Some(first) = cids.next() else { return };
-                    self.clips.queue.extend(cids.map(|c| (id.clone(), c, preset.clone())));
-                    self.export_clip(&id, &first, preset);
+                    self.clips.queue.extend(cids.map(|c| (id.clone(), c, preset.clone(), audio_track)));
+                    self.export_clip_with_track(&id, &first, preset, audio_track);
                 } else {
-                    self.clips.queue.extend(cids.map(|c| (id.clone(), c, preset.clone())));
+                    self.clips.queue.extend(cids.map(|c| (id.clone(), c, preset.clone(), audio_track)));
                 }
                 self.toast(t!("{n} 個片段排入輸出，進度在狀態列的背景工作裡", n));
             }

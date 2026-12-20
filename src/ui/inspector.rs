@@ -509,7 +509,11 @@ impl App {
                 rows.push((t!("幀率"), format!("{fps:.3}").trim_end_matches('0').trim_end_matches('.').to_string() + " fps"));
             }
             if let Some(codec) = &it.codec {
-                rows.push((t!("編碼"), codec.to_uppercase()));
+                if it.ext == "cube" {
+                    rows.push(("LUT", codec.clone()));
+                } else {
+                    rows.push((t!("編碼"), codec.to_uppercase()));
+                }
             }
             if !it.clips.is_empty() {
                 rows.push((t!("片段"), t!("{n} 個（在預覽中編輯）", n = it.clips.len())));

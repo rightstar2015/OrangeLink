@@ -231,7 +231,6 @@ pub fn extract_palette(img: &DynamicImage) -> Vec<PaletteColor> {
 /// Parsed Adobe `.cube` 1D or 3D color LUT.
 #[derive(Clone, Debug)]
 pub struct CubeLut {
-    #[cfg(test)]
     pub title: Option<String>,
     pub domain_min: [f32; 3],
     pub domain_max: [f32; 3],
@@ -247,7 +246,6 @@ enum CubeLutKind {
 /// Parses an Adobe `.cube` LUT file (supports `TITLE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
 /// `LUT_1D_SIZE`, and `LUT_3D_SIZE`).
 pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
-    #[cfg(test)]
     let mut title = None;
     let mut domain_min = [0.0_f32; 3];
     let mut domain_max = [1.0_f32; 3];
@@ -261,37 +259,47 @@ pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
             continue;
         }
         if let Some(rest) = line.strip_prefix("TITLE") {
-            #[cfg(test)]
-            {
-                let t = rest.trim().trim_matches('"').trim();
-                if !t.is_empty() {
-                    title = Some(t.to_string());
-                }
+            let cleaned: String = rest
+                .trim()
+                .trim_matches('"')
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            let t = cleaned.trim();
+            if !t.is_empty() {
+                title = Some(t.to_string());
             }
-            #[cfg(not(test))]
-            let _ = rest;
             continue;
         }
         let mut parts = line.split_whitespace();
         let Some(head) = parts.next() else { continue };
         match head {
             "DOMAIN_MIN" => {
-                if let (Some(r), Some(g), Some(b)) = (
-                    parts.next().and_then(|v| v.parse().ok()),
-                    parts.next().and_then(|v| v.parse().ok()),
-                    parts.next().and_then(|v| v.parse().ok()),
-                ) {
-                    domain_min = [r, g, b];
+                let (Some(r), Some(g), Some(b)) = (
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                ) else {
+                    return None;
+                };
+                if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                    return None;
                 }
+                domain_min = [r, g, b];
             }
             "DOMAIN_MAX" => {
-                if let (Some(r), Some(g), Some(b)) = (
-                    parts.next().and_then(|v| v.parse().ok()),
-                    parts.next().and_then(|v| v.parse().ok()),
-                    parts.next().and_then(|v| v.parse().ok()),
-                ) {
-                    domain_max = [r, g, b];
+                let (Some(r), Some(g), Some(b)) = (
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    parts.next().and_then(|v| v.parse::<f32>().ok()),
+                ) else {
+                    return None;
+                };
+                if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                    return None;
                 }
+                domain_max = [r, g, b];
             }
             "LUT_1D_SIZE" => {
                 if let Some(n) = parts.next().and_then(|v| v.parse::<usize>().ok()).filter(|n| (2..=65536).contains(n)) {
@@ -304,11 +312,16 @@ pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
                 }
             }
             _ => {
-                if let (Ok(r), Some(g), Some(b)) = (
-                    head.parse::<f32>(),
-                    parts.next().and_then(|v| v.parse::<f32>().ok()),
-                    parts.next().and_then(|v| v.parse::<f32>().ok()),
-                ) {
+                if let Ok(r) = head.parse::<f32>() {
+                    let (Some(g), Some(b)) = (
+                        parts.next().and_then(|v| v.parse::<f32>().ok()),
+                        parts.next().and_then(|v| v.parse::<f32>().ok()),
+                    ) else {
+                        return None;
+                    };
+                    if !(r.is_finite() && g.is_finite() && b.is_finite()) {
+                        return None;
+                    }
                     data.push([r, g, b]);
                 }
             }
@@ -319,7 +332,6 @@ pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
         let expected = n.checked_mul(n)?.checked_mul(n)?;
         if data.len() == expected {
             return Some(CubeLut {
-                #[cfg(test)]
                 title,
                 domain_min,
                 domain_max,
@@ -330,7 +342,6 @@ pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
     if let Some(n) = size_1d {
         if data.len() == n {
             return Some(CubeLut {
-                #[cfg(test)]
                 title,
                 domain_min,
                 domain_max,
@@ -342,6 +353,18 @@ pub fn parse_cube_lut(text: &str) -> Option<CubeLut> {
 }
 
 impl CubeLut {
+    /// Human-readable summary showing the LUT title (when present) and dimension.
+    pub fn summary(&self) -> String {
+        let dim = match &self.kind {
+            CubeLutKind::Lut3D { size, .. } => format!("{size}³ 3D LUT"),
+            CubeLutKind::Lut1D { size, .. } => format!("{size} 1D LUT"),
+        };
+        match self.title.as_deref().filter(|t| !t.is_empty()) {
+            Some(t) => format!("{t} · {dim}"),
+            None => dim,
+        }
+    }
+
     /// Applies the LUT to an `[r, g, b]` triple in `0.0..=1.0` using linear (1D)
     /// or trilinear (3D) interpolation.
     pub fn apply(&self, rgb: [f32; 3]) -> [f32; 3] {
@@ -391,11 +414,17 @@ impl CubeLut {
 /// Renders a Before (left) / After (right) color-grading preview card for a `.cube` LUT,
 /// with sky/skin/foliage/warm-sunset gradients above and 8 ColorChecker swatches below.
 pub fn render_cube_lut_specimen(path: &Path, width: u32, height: u32) -> Option<image::RgbaImage> {
+    render_cube_lut_specimen_with_summary(path, width, height).map(|(img, _)| img)
+}
+
+/// Like [`render_cube_lut_specimen`], also returning the parsed LUT summary (title and dimension).
+pub fn render_cube_lut_specimen_with_summary(path: &Path, width: u32, height: u32) -> Option<(image::RgbaImage, String)> {
     if std::fs::metadata(path).ok()?.len() > 32 << 20 {
         return None;
     }
     let text = std::fs::read_to_string(path).ok()?;
     let lut = parse_cube_lut(&text)?;
+    let summary = lut.summary();
     let (w, h) = (width.max(64), height.max(48));
     let mut img = image::RgbaImage::new(w, h);
     let split_x = w / 2;
@@ -472,7 +501,7 @@ pub fn render_cube_lut_specimen(path: &Path, width: u32, height: u32) -> Option<
             }
         }
     }
-    Some(img)
+    Some((img, summary))
 }
 
 /// Reads the first 8 KiB of an `.svg` file to extract its intrinsic `(width, height)`
@@ -611,6 +640,35 @@ LUT_3D_SIZE 2
         let diff: u32 = left[0].abs_diff(right[0]) as u32 + left[1].abs_diff(right[1]) as u32 + left[2].abs_diff(right[2]) as u32;
         assert!(diff > 100, "before={left:?} after={right:?} diff={diff}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn cube_lut_rejects_nan_and_infinity_and_formats_summary() {
+        let base_body = "\
+0.0 0.0 0.0
+1.0 0.0 0.0
+0.0 1.0 0.0
+1.0 1.0 0.0
+0.0 0.0 1.0
+1.0 0.0 1.0
+0.0 1.0 1.0
+1.0 1.0 1.0
+";
+        assert!(parse_cube_lut(&format!("LUT_3D_SIZE 2\nDOMAIN_MIN NaN 0 0\n{base_body}")).is_none());
+        assert!(parse_cube_lut(&format!("LUT_3D_SIZE 2\nDOMAIN_MAX 1 inf 1\n{base_body}")).is_none());
+        assert!(parse_cube_lut(&format!("LUT_3D_SIZE 2\nDOMAIN_MIN -inf 0 0\n{base_body}")).is_none());
+        let bad_entry = base_body.replacen("0.0 0.0 0.0", "NaN 0.0 0.0", 1);
+        assert!(parse_cube_lut(&format!("LUT_3D_SIZE 2\n{bad_entry}")).is_none());
+        let inf_entry = base_body.replacen("1.0 1.0 1.0", "1.0 inf 1.0", 1);
+        assert!(parse_cube_lut(&format!("LUT_3D_SIZE 2\n{inf_entry}")).is_none());
+
+        let with_ctrl = format!("TITLE \"Cinema\u{0007} Grade\"\nLUT_3D_SIZE 2\n{base_body}");
+        let lut = parse_cube_lut(&with_ctrl).expect("valid LUT");
+        assert_eq!(lut.title.as_deref(), Some("Cinema Grade"));
+        assert_eq!(lut.summary(), "Cinema Grade · 2³ 3D LUT");
+
+        let untitled_1d = "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n";
+        assert_eq!(parse_cube_lut(untitled_1d).unwrap().summary(), "2 1D LUT");
     }
 
     #[test]

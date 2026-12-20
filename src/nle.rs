@@ -225,6 +225,8 @@ pub struct DispatchResult {
     pub bridge_job: Option<PathBuf>,
     /// Path to an auxiliary artifact (e.g. `.jsx`, `.xml`, or CapCut draft directory).
     pub artifact: Option<PathBuf>,
+    /// Path to a companion helper script (e.g. DaVinci Resolve `.py` auto-import script).
+    pub companion_script: Option<PathBuf>,
 }
 
 /// Common interface implemented by every NLE backend.
@@ -696,7 +698,8 @@ pub fn write_capcut_draft(req: &NleRequest, draft_dir: &Path) -> Result<PathBuf,
             }));
         } else {
             let mat_type = if clip.kind == "image" { "photo" } else { "video" };
-            let (w, h) = (clip.width.max(canvas_w), clip.height.max(canvas_h));
+            let w = if clip.width > 0 { clip.width } else { canvas_w };
+            let h = if clip.height > 0 { clip.height } else { canvas_h };
             mat_videos.push(json!({
                 "id": mat_id,
                 "type": mat_type,
@@ -814,7 +817,7 @@ impl NleAdapter for PremiereProAdapter {
         let bridge_job = queue_inbox_json(req, bridge_dir)?;
         let jsx_path = bridge_dir.join("outbox").join(format!("premiere-{}.jsx", req.id));
         write_atomic(&jsx_path, build_premiere_jsx(req).as_bytes())?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(jsx_path) })
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(jsx_path), companion_script: None })
     }
 }
 
@@ -832,7 +835,7 @@ impl NleAdapter for DavinciResolveAdapter {
         write_atomic(&xml_path, build_fcp7_xml(req).as_bytes())?;
         let py_path = bridge_dir.join("outbox").join(format!("resolve-{}.py", req.id));
         write_atomic(&py_path, build_davinci_resolve_py(&xml_path, &req.sequence_name).as_bytes())?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(xml_path) })
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(xml_path), companion_script: Some(py_path) })
     }
 }
 
@@ -848,7 +851,7 @@ impl NleAdapter for AfterEffectsAdapter {
         let bridge_job = queue_inbox_json(req, bridge_dir)?;
         let jsx_path = bridge_dir.join("outbox").join(format!("ae-{}.jsx", req.id));
         write_atomic(&jsx_path, build_after_effects_jsx(req).as_bytes())?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(jsx_path) })
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(jsx_path), companion_script: None })
     }
 }
 
@@ -866,7 +869,7 @@ impl NleAdapter for CapCutAdapter {
         let folder_name = format!("CapCut_{}_{}", safe_folder_slug(&req.sequence_name), short_id);
         let draft_dir = bridge_dir.join("outbox").join(folder_name);
         write_capcut_draft(req, &draft_dir)?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(draft_dir) })
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: Some(bridge_job), artifact: Some(draft_dir), companion_script: None })
     }
 }
 
@@ -881,7 +884,7 @@ impl NleAdapter for GenericXmlAdapter {
     fn dispatch(&self, req: &NleRequest, bridge_dir: &Path) -> Result<DispatchResult, String> {
         let xml_path = bridge_dir.join("outbox").join(format!("sequence-{}.xml", req.id));
         write_atomic(&xml_path, build_fcp7_xml(req).as_bytes())?;
-        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: None, artifact: Some(xml_path) })
+        Ok(DispatchResult { target: self.kind(), clip_count: req.clips.len(), bridge_job: None, artifact: Some(xml_path), companion_script: None })
     }
 }
 
@@ -891,22 +894,39 @@ pub fn write_premiere_cep_extension() -> Result<PathBuf, String> {
     write_premiere_cep_extension_into(&app_data_dir().join("premiere-cep").join("com.orangelink.nlebridge"))
 }
 
+/// Adobe CSXS registry versions for enabling unsigned CEP extensions (`PlayerDebugMode`).
+pub fn csxs_registry_versions() -> &'static [&'static str] {
+    &["9", "10", "11", "12", "13"]
+}
+
+/// Outcome of one-click Premiere Pro CEP installation.
+#[derive(Clone, Debug)]
+pub struct CepInstallReport {
+    pub dir: PathBuf,
+    pub debug_mode_ok: bool,
+    pub failed_keys: Vec<String>,
+}
+
 /// One-click installation: writes `com.orangelink.nlebridge` directly into
 /// `%APPDATA%\Adobe\CEP\extensions\com.orangelink.nlebridge` and enables
-/// `PlayerDebugMode = "1"` under `HKCU\Software\Adobe\CSXS.9..12` on Windows.
-pub fn install_premiere_cep_to_adobe() -> Result<PathBuf, String> {
+/// `PlayerDebugMode = "1"` under `HKCU\Software\Adobe\CSXS.9..13` on Windows.
+pub fn install_premiere_cep_to_adobe() -> Result<CepInstallReport, String> {
     let dest = adobe_cep_extensions_dir().join("com.orangelink.nlebridge");
     write_premiere_cep_extension_into(&dest)?;
+    let mut failed_keys = Vec::new();
     #[cfg(windows)]
     if !cfg!(test) {
-        for ver in ["9", "10", "11", "12"] {
+        for ver in csxs_registry_versions() {
             let key = format!(r"HKCU\Software\Adobe\CSXS.{ver}");
-            let _ = crate::process::hidden("reg")
+            let status = crate::process::hidden("reg")
                 .args(["add", &key, "/v", "PlayerDebugMode", "/t", "REG_SZ", "/d", "1", "/f"])
                 .status();
+            if !matches!(status, Ok(s) if s.success()) {
+                failed_keys.push(format!("CSXS.{ver}"));
+            }
         }
     }
-    Ok(dest)
+    Ok(CepInstallReport { dir: dest, debug_mode_ok: failed_keys.is_empty(), failed_keys })
 }
 
 pub fn write_premiere_cep_extension_into(root: &Path) -> Result<PathBuf, String> {
@@ -1181,8 +1201,15 @@ mod tests {
         assert!(xml.contains("<audio>") && xml.contains("<mediatype>audio</mediatype>"), "video sequence must include audio track");
         assert!(xml.contains("<width>1080</width><height>1920</height>") && xml.contains("Basic Motion"), "crop_x should emit 9:16 vertical motion");
         assert!(xml.contains("file://localhost/D%3a/Clips/a%20b.mp4"));
-        assert!(dir.join("outbox").join(format!("resolve-{}.py", req.id)).is_file(), "companion Resolve script written");
+        let expected_py = dir.join("outbox").join(format!("resolve-{}.py", req.id));
+        assert_eq!(res.companion_script.as_deref(), Some(expected_py.as_path()), "companion Resolve script returned");
+        assert!(expected_py.is_file(), "companion Resolve script written");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn premiere_cep_registry_versions_include_csxs_13() {
+        assert_eq!(csxs_registry_versions(), &["9", "10", "11", "12", "13"]);
     }
 
     #[test]
@@ -1226,6 +1253,31 @@ mod tests {
         }
         prune_old_bridge_files(&dir, 3);
         assert_eq!(std::fs::read_dir(&outbox).unwrap().count(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capcut_draft_preserves_smaller_and_portrait_clip_dimensions() {
+        let dir = std::env::temp_dir().join(format!("orangelink-nle-capcut-dims-{}", crate::model::new_id()));
+        let mut small = sample_clip(r"F:\Stream\720p.mp4", Some(0.0), Some(3.0));
+        small.width = 1280;
+        small.height = 720;
+        let mut portrait = sample_clip(r"F:\Stream\portrait.mp4", Some(0.0), Some(3.0));
+        portrait.width = 1080;
+        portrait.height = 1920;
+        let mut unknown = sample_clip(r"F:\Stream\unknown.mp4", Some(0.0), Some(3.0));
+        unknown.width = 0;
+        unknown.height = 0;
+        let req = NleRequest::new(NleKind::CapCut, InsertMode::AppendToTimeline, "Mixed Res", vec![small, portrait, unknown]);
+        let res = adapter_for(NleKind::CapCut).dispatch(&req, &dir).unwrap();
+        let draft_dir = res.artifact.expect("capcut draft dir");
+        let content: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(draft_dir.join("draft_content.json")).unwrap()).unwrap();
+        assert_eq!(content["canvas_config"]["width"], 1920);
+        assert_eq!(content["canvas_config"]["height"], 1080);
+        let videos = content["materials"]["videos"].as_array().unwrap();
+        assert_eq!((videos[0]["width"].as_u64(), videos[0]["height"].as_u64()), (Some(1280), Some(720)));
+        assert_eq!((videos[1]["width"].as_u64(), videos[1]["height"].as_u64()), (Some(1080), Some(1920)));
+        assert_eq!((videos[2]["width"].as_u64(), videos[2]["height"].as_u64()), (Some(1920), Some(1080)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

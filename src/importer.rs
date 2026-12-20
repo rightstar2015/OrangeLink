@@ -376,10 +376,11 @@ fn import_one(
                 }
             }
         } else if ext == "cube" {
-            if let Some(specimen) = crate::imaging::render_cube_lut_specimen(path, THUMB_SIDE, THUMB_SIDE * 2 / 3) {
+            if let Some((specimen, summary)) = crate::imaging::render_cube_lut_specimen_with_summary(path, THUMB_SIDE, THUMB_SIDE * 2 / 3) {
                 let dyn_img = image::DynamicImage::ImageRgba8(specimen);
                 palette = extract_palette(&dyn_img);
                 have_thumb = save_thumbnail(&dyn_img, &thumb_path).is_ok();
+                codec = Some(summary);
             }
         }
         if !have_thumb && kind != MediaKind::Other {

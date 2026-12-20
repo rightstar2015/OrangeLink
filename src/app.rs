@@ -606,7 +606,7 @@ struct ClipExports {
     cancel: Arc<AtomicBool>,
     /// How far the clip being written is, 0..=1 as `f32` bits.
     progress: Arc<std::sync::atomic::AtomicU32>,
-    queue: std::collections::VecDeque<(String, String, crate::config::ExportPreset)>,
+    queue: std::collections::VecDeque<(String, String, crate::config::ExportPreset, Option<usize>)>,
     /// The clip being written: item, clip and preset name, for its export record.
     current: Option<(String, String, String)>,
 }
@@ -831,7 +831,7 @@ const VIEWER_SETTLE: f64 = 0.035;
 
 /// A finished clip export: the written file, whether to import it, and the
 /// encoder used; or FFmpeg's error.
-type ClipExported = Result<(PathBuf, bool, &'static str), String>;
+type ClipExported = Result<(PathBuf, bool, &'static str, &'static str), String>;
 
 /// Similarity results: the view's label, the item compared to (if one), and
 /// the groups found.
@@ -1085,6 +1085,8 @@ pub struct App {
     whisper: whisper_ui::WhisperState,
     /// Checking for a newer release on GitHub (see `UpdateState`).
     pub update: UpdateState,
+    /// Background one-click Premiere Pro CEP extension installation.
+    cep_install_rx: Option<Receiver<Result<crate::nle::CepInstallReport, String>>>,
     /// The user chose to close despite a failed save: let the close through.
     force_close: bool,
     /// New items not yet offered to the AI assistant.
@@ -1307,6 +1309,7 @@ impl App {
             yt: Default::default(),
             whisper: Default::default(),
             update: UpdateState::Latest,
+            cep_install_rx: None,
             force_close: false,
             ai_hint: 0,
             title_bar_dark: None,
@@ -1452,6 +1455,7 @@ impl App {
                 parts.push(t!("目前資源庫有修改沒能儲存：\n{e}\n切換後沒存到的修改會遺失；留下來的話程式會繼續自動重試儲存。", e = format!("{:#}", e)));
             } else {
                 lib.backup_if_changed(std::time::Duration::ZERO);
+                lib.flush_items_cache();
             }
             if self.lib_loading.is_none() {
                 let jobs = self.library_jobs();
@@ -2328,6 +2332,7 @@ impl eframe::App for App {
         self.run_pending_media();
         self.poll_scrub();
         self.poll_update_check();
+        self.poll_cep_install();
         if let Some(p) = &mut self.player {
             p.looping = self.clip_loop;
             p.update(ctx);
@@ -2453,6 +2458,7 @@ impl eframe::App for App {
             // The day's newest backup follows the work (see `backup_if_changed`).
             if let (None, Some(lib)) = (&self.save_error, &mut self.lib) {
                 lib.backup_if_changed(crate::library::BACKUP_EVERY);
+                lib.maybe_spawn_items_cache_write(std::time::Duration::from_secs(30));
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
@@ -2533,6 +2539,29 @@ impl UpdateState {
 
 impl App {
     /// The check started with the app came back.
+    fn poll_cep_install(&mut self) {
+        let Some(rx) = &self.cep_install_rx else { return };
+        let reply = state::poll(rx);
+        if matches!(reply, Reply::Pending) {
+            return;
+        }
+        self.cep_install_rx = None;
+        match reply {
+            Reply::Done(Ok(report)) => {
+                let _ = open::that_detached(&report.dir);
+                if report.debug_mode_ok {
+                    self.toast(t!("已一鍵安裝 Premiere Pro CEP 面板並啟用 PlayerDebugMode，重開 Premiere 即可使用"));
+                } else {
+                    let keys = report.failed_keys.join(", ");
+                    self.toast_error(t!("已安裝 Premiere Pro CEP 面板，但無法寫入 PlayerDebugMode 登錄檔（{keys}），請檢查權限或防毒設定", keys));
+                }
+            }
+            Reply::Done(Err(e)) => self.toast_error(t!("無法自動安裝 Premiere CEP 面板：{e}", e)),
+            Reply::Lost => self.toast_error(crate::i18n::tr(state::LOST)),
+            Reply::Pending => {}
+        }
+    }
+
     fn poll_update_check(&mut self) {
         let UpdateState::Checking(rx) = &self.update else { return };
         let found = match state::poll(rx) {
@@ -2566,6 +2595,7 @@ impl Drop for App {
             } else {
                 // The day's newest backup has everything done in this window.
                 lib.backup_if_changed(std::time::Duration::ZERO);
+                lib.flush_items_cache();
             }
         }
         self.config.save();
@@ -2724,7 +2754,7 @@ mod tests {
         app.lib = Some(Library::create(&root).unwrap());
         app.ffmpeg_dir = Some(root.clone());
         let preset = crate::config::default_export_presets().remove(0);
-        app.clips.queue = [("deleted", "c1"), ("deleted too", "c2")].map(|(i, c)| (i.to_string(), c.to_string(), preset.clone())).into();
+        app.clips.queue = [("deleted", "c1"), ("deleted too", "c2")].map(|(i, c)| (i.to_string(), c.to_string(), preset.clone(), None)).into();
         let (tx, rx) = std::sync::mpsc::channel();
         tx.send(Err("FFmpeg 失敗".to_string())).unwrap();
         app.clips.rx = Some(rx);
@@ -3877,7 +3907,7 @@ mod tests {
         app.clips.rx = Some(rx);
         app.clips.current = Some(("v".into(), "c".into(), "Shorts".into()));
         let out = root.join("v_開場_9x16.mp4");
-        tx.send(Ok((out.clone(), false, "x264"))).unwrap();
+        tx.send(Ok((out.clone(), false, "x264", ""))).unwrap();
         app.poll_clip_export(&ctx);
         let clip = &app.lib.as_ref().unwrap().items["v"].clips[0];
         assert_eq!(clip.exported.len(), 1);

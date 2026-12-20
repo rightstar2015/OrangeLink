@@ -2,6 +2,16 @@
 
 use super::*;
 
+struct TempFileGuard(Option<PathBuf>);
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
 impl App {
     /// Encodes a marked clip to `captures/` on a background thread; it is imported when done.
     /// The export preset at `index` in the settings.
@@ -16,9 +26,22 @@ impl App {
         }
     }
 
+    pub(super) fn selected_audio_track_for(&self, id: &str) -> Option<usize> {
+        if self.viewer.as_ref().is_some_and(|v| v.id == id) && self.audio_tracks.len() > 1 {
+            Some(self.audio_track)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn export_clip(&mut self, id: &str, cid: &str, preset: crate::config::ExportPreset) {
+        let track = self.selected_audio_track_for(id);
+        self.export_clip_with_track(id, cid, preset, track);
+    }
+
+    pub(super) fn export_clip_with_track(&mut self, id: &str, cid: &str, preset: crate::config::ExportPreset, audio_track: Option<usize>) {
         if self.clips.rx.is_some() {
-            self.clips.queue.push_back((id.to_string(), cid.to_string(), preset));
+            self.clips.queue.push_back((id.to_string(), cid.to_string(), preset, audio_track));
             self.toast(t!("已加入輸出佇列（{n} 個等待中）", n = self.clips.queue.len()));
             return;
         }
@@ -36,43 +59,21 @@ impl App {
         let video = it.kind == MediaKind::Video;
         let vertical = preset.shape == crate::config::ExportShape::Vertical;
         let crop = (vertical && video).then(|| crop_9x16(it.width, it.height, c.crop_x.unwrap_or(0.5))).flatten();
-        // Burnt-in subtitles and/or live-chat overlay: written as a single temporary .ass.
+        // Burnt-in subtitles and/or live-chat overlay are read, parsed, and written on the worker thread.
         let mut note = "";
-        let mut subtitles = None;
-        if (preset.subtitles || preset.chat_overlay) && video && matches!(preset.shape, crate::config::ExportShape::Original | crate::config::ExportShape::Vertical) {
-            let cues = if preset.subtitles {
-                lib.find_subtitle(id).and_then(|p| media::read_text(&p, 16 << 20)).map(|t| media::parse_cues(&t)).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let chat_msgs = if preset.chat_overlay {
-                it.chat_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| crate::ytdlp::chat_messages(&t)).unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            let res = if crop.is_some() || (vertical && preset.full_hd) { crate::export::SHORTS } else { (it.width, it.height) };
-            let cfg = &self.config;
-            let style = crate::export::BurnStyle {
-                font: cfg.burn_font.clone(),
-                size: cfg.burn_size,
-                margin: cfg.burn_margin,
-                outline: cfg.burn_outline,
-                preset: cfg.burn_preset,
-            };
-            match crate::export::ass_with_chat(&cues, &chat_msgs, c.start, c.end, res, &style) {
-                Some(text) => {
-                    let file = std::env::temp_dir().join(format!("orangelink-sub-{}.ass", crate::model::new_id()));
-                    match std::fs::write(&file, text) {
-                        Ok(()) => subtitles = Some(file),
-                        Err(e) => return self.toast(t!("無法寫入暫存字幕檔：{e}", e)),
-                    }
-                }
-                None if preset.subtitles && cues.is_empty() && !preset.chat_overlay => note = t!("（找不到字幕，輸出不含字幕的版本；可以先「產生字幕」）"),
-                None if preset.subtitles => note = t!("（這段沒有字幕）"),
-                None => note = t!("（這段沒有聊天室訊息）"),
-            }
-        }
-        let job = crate::export::Export {
+        let need_overlay = (preset.subtitles || preset.chat_overlay) && video && matches!(preset.shape, crate::config::ExportShape::Original | crate::config::ExportShape::Vertical);
+        let sub_path = (need_overlay && preset.subtitles).then(|| lib.find_subtitle(id)).flatten();
+        let chat_path = (need_overlay && preset.chat_overlay).then(|| it.chat_file()).flatten();
+        let overlay_res = if crop.is_some() || (vertical && preset.full_hd) { crate::export::SHORTS } else { (it.width, it.height) };
+        let cfg = &self.config;
+        let burn_style = crate::export::BurnStyle {
+            font: cfg.burn_font.clone(),
+            size: cfg.burn_size,
+            margin: cfg.burn_margin,
+            outline: cfg.burn_outline,
+            preset: cfg.burn_preset,
+        };
+        let mut job = crate::export::Export {
             input: lib.file_path(it),
             start: c.start,
             end: c.end,
@@ -80,7 +81,8 @@ impl App {
             src_ext: it.ext.clone(),
             crop,
             preset,
-            subtitles,
+            subtitles: None,
+            audio_track,
         };
         // Written before with this preset: said, and written again (a new name).
         if let Some(prev) = c.exported_with(&job.preset.name) {
@@ -101,10 +103,41 @@ impl App {
         let progress = Arc::new(std::sync::atomic::AtomicU32::new(0));
         self.clips.progress = progress.clone();
         std::thread::spawn(move || {
-            let result = crate::export::run(&ff, encoder, &job, &out, &cancel, &progress).map(|enc| (out, job.preset.import, enc));
-            if let Some(sub) = &job.subtitles {
-                let _ = std::fs::remove_file(sub);
+            let mut overlay_note: &'static str = "";
+            let mut _temp_sub = TempFileGuard(None);
+            if need_overlay {
+                let cues = sub_path
+                    .as_deref()
+                    .and_then(|p| media::read_text(p, 16 << 20))
+                    .map(|t| media::parse_cues(&t))
+                    .unwrap_or_default();
+                let chat_msgs = chat_path
+                    .as_deref()
+                    .map(|p| crate::ytdlp::chat_messages_in_range(p, job.start, job.end))
+                    .unwrap_or_default();
+                match crate::export::ass_with_chat(&cues, &chat_msgs, job.start, job.end, overlay_res, &burn_style) {
+                    Some(text) => {
+                        let file = std::env::temp_dir().join(format!("orangelink-sub-{}.ass", crate::model::new_id()));
+                        match std::fs::write(&file, text) {
+                            Ok(()) => {
+                                _temp_sub = TempFileGuard(Some(file.clone()));
+                                job.subtitles = Some(file);
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Err(t!("無法寫入暫存字幕檔：{e}", e)));
+                                ctx.request_repaint();
+                                return;
+                            }
+                        }
+                    }
+                    None if job.preset.subtitles && cues.is_empty() && !job.preset.chat_overlay => {
+                        overlay_note = t!("（找不到字幕，輸出不含字幕的版本；可以先「產生字幕」）");
+                    }
+                    None if job.preset.subtitles => overlay_note = t!("（這段沒有字幕）"),
+                    None => overlay_note = t!("（這段沒有聊天室訊息）"),
+                }
             }
+            let result = crate::export::run(&ff, encoder, &job, &out, &cancel, &progress).map(|enc| (out, job.preset.import, enc, overlay_note));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -141,12 +174,14 @@ impl App {
             })
             .collect();
         let n = segments.len();
+        let audio_track = self.selected_audio_track_for(id);
         let job = crate::export::MergeExport {
             input: lib.file_path(it),
             segments,
             video,
             src_ext: it.ext.clone(),
             preset,
+            audio_track,
         };
         let suffix = if video && vertical { "_9x16" } else { "" };
         let out = unique_path(&dir.join(format!("{}_merged_{n}clips{suffix}.{}", sanitize_file_name(&it.name), job.ext())));
@@ -162,7 +197,7 @@ impl App {
         self.clips.progress = progress.clone();
         self.clips.current = None;
         std::thread::spawn(move || {
-            let result = crate::export::run_merge(&ff, encoder, &job, &out, &cancel, &progress).map(|enc| (out, job.preset.import, enc));
+            let result = crate::export::run_merge(&ff, encoder, &job, &out, &cancel, &progress).map(|enc| (out, job.preset.import, enc, ""));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -181,7 +216,7 @@ impl App {
         self.clips.rx = None;
         let current = self.clips.current.take();
         match result {
-            Ok((path, import, encoder)) => {
+            Ok((path, import, encoder, overlay_note)) => {
                 crate::log::info("clip", format!("{}（{encoder}）", path.display()));
                 if let Some((id, cid, preset)) = current {
                     self.record_clip_export(&id, &cid, preset, path.clone());
@@ -191,10 +226,20 @@ impl App {
                     if let (Some(src), Some(key)) = (self.links.clips.remove(&path), importer::path_key(&path)) {
                         self.links.link_to.insert(key, LinkTo::Item(src));
                     }
-                    self.toast_with(t!("片段輸出完成，匯入中"), t!("在檔案總管中顯示"), Action::RevealPath(path.clone()));
+                    let msg = if overlay_note.is_empty() {
+                        t!("片段輸出完成，匯入中").to_string()
+                    } else {
+                        format!("{}{overlay_note}", t!("片段輸出完成，匯入中"))
+                    };
+                    self.toast_with(msg, t!("在檔案總管中顯示"), Action::RevealPath(path.clone()));
                     self.start_import(ctx, vec![path], false, None, Vec::new(), false);
                 } else {
-                    self.toast_with(t!("片段輸出完成"), t!("在檔案總管中顯示"), Action::RevealPath(path));
+                    let msg = if overlay_note.is_empty() {
+                        t!("片段輸出完成").to_string()
+                    } else {
+                        format!("{}{overlay_note}", t!("片段輸出完成"))
+                    };
+                    self.toast_with(msg, t!("在檔案總管中顯示"), Action::RevealPath(path));
                 }
             }
             Err(e) if e == crate::export::CANCELLED => self.toast(t!("已取消輸出片段")),
@@ -203,8 +248,8 @@ impl App {
         // A clip that can't start (deleted, its folder can't be made) says so and
         // the next one goes; nothing else would start the rest of the queue.
         while self.clips.rx.is_none() {
-            let Some((id, cid, preset)) = self.clips.queue.pop_front() else { break };
-            self.export_clip(&id, &cid, preset);
+            let Some((id, cid, preset, audio_track)) = self.clips.queue.pop_front() else { break };
+            self.export_clip_with_track(&id, &cid, preset, audio_track);
         }
     }
 

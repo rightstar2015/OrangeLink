@@ -33,6 +33,8 @@ pub struct Export {
     /// An `.ass` file burnt into the picture. FFmpeg runs in its folder and
     /// gets the bare name, which avoids escaping a Windows path in a filter.
     pub subtitles: Option<PathBuf>,
+    /// Selected zero-based audio stream index for multi-track files (`0:a:{track}`).
+    pub audio_track: Option<usize>,
 }
 
 /// How burnt-in subtitles look, sizes relative to the picture's height.
@@ -210,8 +212,7 @@ pub fn ass_with_chat(
 
 /// Standalone live-chat ASS overlay exported from a `.live_chat.json` file for `[start..end]`.
 pub fn chat_to_ass_overlay(chat_path: &Path, start: f64, end: f64, res: (u32, u32)) -> Option<String> {
-    let raw = std::fs::read_to_string(chat_path).ok()?;
-    let msgs = crate::ytdlp::chat_messages(&raw);
+    let msgs = crate::ytdlp::chat_messages_in_range(chat_path, start, end);
     ass_with_chat(&[], &msgs, start, end, res, &BurnStyle::default())
 }
 
@@ -242,9 +243,13 @@ impl Export {
         a.extend([s("-t"), format!("{:.3}", self.end - self.start)]);
         let loud = self.preset.loudnorm;
         match self.preset.shape {
-            ExportShape::Copy => a.extend(["-map", "0:v?", "-map", "0:a?", "-c", "copy", "-avoid_negative_ts", "make_zero"].map(s)),
+            ExportShape::Copy => {
+                let amap = self.audio_track.map_or_else(|| s("0:a?"), |t| format!("0:a:{t}?"));
+                a.extend([s("-map"), s("0:v?"), s("-map"), amap, s("-c"), s("copy"), s("-avoid_negative_ts"), s("make_zero")]);
+            }
             ExportShape::AudioOnly => {
-                a.extend(["-vn", "-map", "0:a:0", "-c:a", "aac", "-b:a", "192k"].map(s));
+                let track = self.audio_track.unwrap_or(0);
+                a.extend([s("-vn"), s("-map"), format!("0:a:{track}"), s("-c:a"), s("aac"), s("-b:a"), s("192k")]);
                 if loud {
                     a.extend([s("-af"), s(LOUDNORM)]);
                 }
@@ -274,7 +279,8 @@ impl Export {
                 if !filters.is_empty() {
                     a.extend([s("-vf"), filters.join(",")]);
                 }
-                a.extend(["-map", "0:v:0", "-map", "0:a?"].map(s));
+                let amap = self.audio_track.map_or_else(|| s("0:a?"), |t| format!("0:a:{t}?"));
+                a.extend([s("-map"), s("0:v:0"), s("-map"), amap]);
                 a.extend(codec_args(encoder));
                 a.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"].map(s));
                 if loud {
@@ -283,6 +289,9 @@ impl Export {
             }
             _ => {
                 a.push(s("-vn"));
+                if let Some(track) = self.audio_track {
+                    a.extend([s("-map"), format!("0:a:{track}")]);
+                }
                 if loud {
                     a.extend([s("-af"), s(LOUDNORM)]);
                 }
@@ -413,6 +422,8 @@ pub struct MergeExport {
     pub video: bool,
     pub src_ext: String,
     pub preset: ExportPreset,
+    /// Selected zero-based audio stream index for multi-track files (`a:{track}`).
+    pub audio_track: Option<usize>,
 }
 
 impl MergeExport {
@@ -443,6 +454,10 @@ impl MergeExport {
         let n = self.segments.len();
         let mut graph = Vec::new();
         let mut concat_in = String::new();
+        let a_sel = match self.audio_track {
+            Some(t) => format!("a:{t}"),
+            None => "a".to_string(),
+        };
         if self.encodes_video() {
             let (w, h) = SHORTS;
             for (i, seg) in self.segments.iter().enumerate() {
@@ -463,7 +478,7 @@ impl MergeExport {
                 }
                 vf.push("setsar=1".into());
                 graph.push(format!("[{i}:v]{}[v{i}]", vf.join(",")));
-                graph.push(format!("[{i}:a]aresample=async=1[a{i}]"));
+                graph.push(format!("[{i}:{a_sel}]aresample=async=1[a{i}]"));
                 concat_in.push_str(&format!("[v{i}][a{i}]"));
             }
             graph.push(format!("{concat_in}concat=n={n}:v=1:a=1[vout][araw]"));
@@ -477,7 +492,7 @@ impl MergeExport {
             a.extend(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k"].map(s));
         } else {
             for i in 0..n {
-                concat_in.push_str(&format!("[{i}:a]"));
+                concat_in.push_str(&format!("[{i}:{a_sel}]"));
             }
             graph.push(format!("{concat_in}concat=n={n}:v=0:a=1[araw]"));
             if self.preset.loudnorm {
@@ -568,6 +583,7 @@ mod tests {
             crop: video.then_some((608, 656)),
             preset: ExportPreset { shape, ..Default::default() },
             subtitles: None,
+            audio_track: None,
         }
     }
 
@@ -639,6 +655,7 @@ mod tests {
             crop: Some((608, 656)),
             preset: ExportPreset { shape: ExportShape::Vertical, loudnorm: true, ..Default::default() },
             subtitles: None,
+            audio_track: None,
         };
         let out = dir.join("v.mp4");
         let progress = Arc::new(AtomicU32::new(0));
@@ -752,6 +769,7 @@ mod tests {
             video: true,
             src_ext: "mp4".into(),
             preset: preset.clone(),
+            audio_track: None,
         };
         assert!((m.total_duration() - 25.0).abs() < 1e-6);
         let args = m.args("libx264", Path::new("out.mp4")).join(" ");
@@ -765,6 +783,50 @@ mod tests {
         let a_args = ma.args("aac", Path::new("out.m4a")).join(" ");
         assert!(a_args.contains("concat=n=2:v=0:a=1[araw]"), "{a_args}");
         assert_eq!(ma.ext(), "m4a");
+    }
+
+    #[test]
+    fn export_and_merge_map_selected_audio_track() {
+        let mut a = job(ExportShape::AudioOnly, true);
+        assert!(joined(&a, "aac").contains("-vn -map 0:a:0 -c:a aac"));
+        a.audio_track = Some(2);
+        assert!(joined(&a, "aac").contains("-vn -map 0:a:2 -c:a aac"));
+
+        let mut v = job(ExportShape::Original, true);
+        assert!(joined(&v, "libx264").contains("-map 0:v:0 -map 0:a?"));
+        v.audio_track = Some(2);
+        assert!(joined(&v, "libx264").contains("-map 0:v:0 -map 0:a:2?"));
+
+        let mut c = job(ExportShape::Copy, true);
+        assert!(joined(&c, "x").contains("-map 0:v? -map 0:a? -c copy"));
+        c.audio_track = Some(2);
+        assert!(joined(&c, "x").contains("-map 0:v? -map 0:a:2? -c copy"));
+
+        let mut au = job(ExportShape::Original, false);
+        au.audio_track = Some(2);
+        assert!(joined(&au, "x").contains("-vn -map 0:a:2"));
+
+        let mut m = MergeExport {
+            input: PathBuf::from("obs.mkv"),
+            segments: vec![
+                MergeSegment { start: 1.0, end: 3.0, crop: None },
+                MergeSegment { start: 5.0, end: 8.0, crop: None },
+            ],
+            video: true,
+            src_ext: "mkv".into(),
+            preset: ExportPreset { shape: ExportShape::Original, ..Default::default() },
+            audio_track: None,
+        };
+        let mv_default = m.args("libx264", Path::new("out.mp4")).join(" ");
+        assert!(mv_default.contains("[0:a]aresample=async=1[a0]") && mv_default.contains("[1:a]aresample=async=1[a1]"), "{mv_default}");
+
+        m.audio_track = Some(2);
+        let mv_track = m.args("libx264", Path::new("out.mp4")).join(" ");
+        assert!(mv_track.contains("[0:a:2]aresample=async=1[a0]") && mv_track.contains("[1:a:2]aresample=async=1[a1]"), "{mv_track}");
+
+        let ma = MergeExport { video: false, preset: ExportPreset { shape: ExportShape::AudioOnly, ..Default::default() }, ..m };
+        let ma_track = ma.args("aac", Path::new("out.m4a")).join(" ");
+        assert!(ma_track.contains("[0:a:2][1:a:2]concat=n=2:v=0:a=1[araw]"), "{ma_track}");
     }
 
     #[test]

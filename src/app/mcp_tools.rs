@@ -1209,6 +1209,7 @@ impl App {
                             "clip_count": res.clip_count,
                             "bridge_job": res.bridge_job,
                             "artifact": res.artifact,
+                            "companion_script": res.companion_script,
                         }))
                     }
                     Err(e) => ToolOutput::error(format!("傳送到剪輯軟體失敗：{e}")),

@@ -1,6 +1,6 @@
 # 參與開發
 
-OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 Windows 程式。這份文件說明怎麼建置、測試和送出修改。每條規則背後的原因和更細的規定（子程序、路徑、外部輸入、持久化、背景工作與鎖、UI 執行緒）寫在 [CLAUDE.md](CLAUDE.md)，動手前請先看過；對使用者資料的保證列在 [docs/persistence-invariants.md](docs/persistence-invariants.md)，狀態機的說明在 [STATE_MACHINES.md](STATE_MACHINES.md)。發布是維護者的工作，見 [docs/RELEASING.md](docs/RELEASING.md)。
+OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 Windows 程式。這份文件說明怎麼建置、測試和送出修改。每條規則背後的原因和更細的規定（子程序、路徑、外部輸入、持久化、背景工作與鎖、UI 執行緒）寫在 [AGENTS.md](AGENTS.md)，動手前請先看過；對使用者資料的保證列在 [docs/persistence-invariants.md](docs/persistence-invariants.md)，狀態機的說明在 [STATE_MACHINES.md](STATE_MACHINES.md)。發布是維護者的工作，見 [docs/RELEASING.md](docs/RELEASING.md)。
 
 ## 建置與執行
 
@@ -46,7 +46,7 @@ cargo test --locked
 - 一個 commit 只做一件事。Commit 訊息用英文，第一行描述使用者看得到的行為。
 - 功能要用邊界素材驗證，不只是手邊的典型素材：直式影片、GBK 字幕、超過片尾的時間點、空字串、很大的資源庫。
 - README 和 [docs/FEATURES.md](docs/FEATURES.md) 宣稱的能力要有對應的測試或手動測試項目。
-- 新增 MCP 工具的檢查清單在 [CLAUDE.md](CLAUDE.md) 的「外部輸入」一節；工具列表更新在 [docs/FEATURES.md](docs/FEATURES.md)。
+- 新增 MCP 工具的檢查清單在 [AGENTS.md](AGENTS.md) 的「外部輸入」一節；工具列表更新在 [docs/FEATURES.md](docs/FEATURES.md)。
 - 安全性問題請不要開公開的 issue，回報方式見 [SECURITY.md](SECURITY.md)。
 
 ## README 的截圖

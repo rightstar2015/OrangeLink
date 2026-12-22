@@ -32,7 +32,7 @@ OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 **Windows 素
 
 ## 3. 建置、測試、CI
 
-先讀 [CLAUDE.md](CLAUDE.md)（每條規則都對應一個真的發生過的 bug）與 [CONTRIBUTING.md](CONTRIBUTING.md)。重點：
+先讀 [AGENTS.md](AGENTS.md)（每條規則都對應一個真的發生過的 bug）與 [CONTRIBUTING.md](CONTRIBUTING.md)。重點：
 
 - 檢查：`cargo clippy --locked --all-targets -- -D warnings`（任何警告都算失敗）
 - 測試：`cargo test --locked`。需要 FFmpeg 的測試沒有 FFmpeg 時印 SKIPPED，設 `ORANGELINK_REQUIRE_FFMPEG=1` 則改為失敗（CI 這樣跑）
@@ -72,7 +72,7 @@ OrangeLink 是 Rust + [egui](https://github.com/emilk/egui) 寫的 **Windows 素
 - **一個討論串／一個 PR 只做一件事**，做完就收；一個 commit 只做一件事，commit 訊息用英文，第一行寫使用者看得到的行為。
 - 修 bug 一定附「沒修會失敗」的回歸測試，名稱用描述行為的句子；真的不能測才在訊息寫 `[no-test]` 與原因（`git config core.hooksPath scripts/hooks` 會警告）。
 - 使用者已授權的流程：**修一批 → CI 通過 → 自我審查 → 合併 → 繼續下一批**。PR 用 rebase 合併，維持一個 commit 一件事。每批合併後，另開獨立覆核再做下一批。
-- 對外部輸入（MCP 參數、HTTP 請求、檔案內容）型別或範圍不對就**回傳錯誤**，不要夾進範圍；新增 MCP 工具照 CLAUDE.md 的檢查清單。
+- 對外部輸入（MCP 參數、HTTP 請求、檔案內容）型別或範圍不對就**回傳錯誤**，不要夾進範圍；新增 MCP 工具照 AGENTS.md 的檢查清單。
 - 功能以邊界素材驗證：直式影片、GBK 字幕、超過片尾的時間點、空字串、很大的資源庫。
 - README 與 `docs/FEATURES.md` 宣稱的能力要有測試或手動測試項目；README 的快速鍵表要與 `src/ui/shortcuts.rs` 一致。
 - **翻譯類工作用小模型**（例如 haiku 等級）即可，不必動用大模型。

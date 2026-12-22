@@ -1,5 +1,5 @@
 # Calls that broke OrangeLink before, made into errors (CI runs clippy with
-# -D warnings). Each has one allowed place; see CLAUDE.md.
+# -D warnings). Each has one allowed place; see AGENTS.md.
 disallowed-methods = [
     # A windowed build has no console handles: tools need stdin null and no
     # console window. One helper keeps every call site right.

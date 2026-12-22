@@ -8,6 +8,8 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => refreshMenus());
 chrome.alarms.onAlarm.addListener(() => refreshMenus());
 
+const t = (key, subs) => chrome.i18n.getMessage(key, subs) || key;
+
 const MAX_FOLDERS = 100;
 let menuWork = Promise.resolve();
 
@@ -39,17 +41,17 @@ async function fetchFolders() {
 async function buildMenus(folders) {
   await chrome.contextMenus.removeAll();
   const contexts = ["image", "video", "audio", "link"];
-  chrome.contextMenus.create({ id: "add", title: "加入 OrangeLink", contexts });
+  chrome.contextMenus.create({ id: "add", title: t("menuAdd"), contexts });
   if (folders.length) {
-    chrome.contextMenus.create({ id: "add-to", title: "加入 OrangeLink 資料夾", contexts });
+    chrome.contextMenus.create({ id: "add-to", title: t("menuAddTo"), contexts });
     for (const f of folders.slice(0, MAX_FOLDERS)) {
       // "&" marks a keyboard shortcut in menu titles.
       const title = "　".repeat(f.depth) + f.name.replace(/&/g, "&&");
       chrome.contextMenus.create({ id: `folder:${f.id}`, parentId: "add-to", title, contexts });
     }
   }
-  chrome.contextMenus.create({ id: "yt-page", title: "用 yt-dlp 下載此頁面", contexts: ["page", "video", "audio"] });
-  chrome.contextMenus.create({ id: "yt-link", title: "用 yt-dlp 下載此連結", contexts: ["link"] });
+  chrome.contextMenus.create({ id: "yt-page", title: t("menuYtPage"), contexts: ["page", "video", "audio"] });
+  chrome.contextMenus.create({ id: "yt-link", title: t("menuYtLink"), contexts: ["link"] });
 }
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -81,9 +83,9 @@ async function track(work) {
   chrome.action.setBadgeBackgroundColor({ color: "#e0701a" });
   const keepAlive = setInterval(() => chrome.runtime.getPlatformInfo(() => {}), 20000);
   try {
-    notify("已送到 OrangeLink", await work);
+    notify(t("notifySent"), await work);
   } catch (e) {
-    notify("無法加入 OrangeLink", e.message);
+    notify(t("notifyFailed"), e.message);
   } finally {
     clearInterval(keepAlive);
     if (--active === 0) chrome.action.setBadgeText({ text: "" });
@@ -97,7 +99,7 @@ function notify(title, message) {
 
 async function server() {
   const { port, token } = await chrome.storage.local.get(["port", "token"]);
-  if (!port || !token) throw new Error("尚未配對：請點瀏覽器工具列的 OrangeLink 圖示，貼上配對碼。");
+  if (!port || !token) throw new Error(t("errNotPaired"));
   return { port, token };
 }
 
@@ -112,40 +114,40 @@ async function post(path, params, body) {
       body,
     });
   } catch {
-    throw new Error("連不到 OrangeLink：請確認程式已開啟，並在設定中啟用瀏覽器擴充功能。");
+    throw new Error(t("errUnreachable"));
   }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || `OrangeLink 回應錯誤（${res.status}）`);
+    throw new Error(data.error || t("errResponse", [String(res.status)]));
   }
 }
 
 async function sendToYtdlp(url) {
-  if (!/^https?:/i.test(url || "")) throw new Error("這個頁面沒有可下載的網址。");
+  if (!/^https?:/i.test(url || "")) throw new Error(t("errNoUrl"));
   await post("/ytdlp", { url });
-  return "已交給 yt-dlp，下載完成後會自動匯入。";
+  return t("msgYtdlpQueued");
 }
 
 async function addFile(info, tab, folder) {
   const src = info.srcUrl || info.linkUrl;
-  if (!src) throw new Error("找不到可下載的網址。");
+  if (!src) throw new Error(t("errNoDownloadUrl"));
   const pageUrl = info.pageUrl || tab?.url || "";
   let blob, name;
   if (src.startsWith("blob:")) {
     // Streaming players build their video from blob: URLs; there is no file to fetch.
     if (info.mediaType !== "image") {
       const sent = await sendToYtdlp(pageUrl);
-      return folder ? `${sent}（串流影片不會放入指定的資料夾）` : sent;
+      return folder ? t("msgStreamNoFolder", [sent]) : sent;
     }
     blob = await blobFromPage(tab, info.frameId, src);
     name = pageName(tab);
   } else {
     const res = await fetchWithReferer(src, pageUrl);
-    if (!res.ok) throw new Error(`下載失敗（HTTP ${res.status}），網站可能拒絕了這個請求。`);
+    if (!res.ok) throw new Error(t("errHttpStatus", [String(res.status)]));
     const type = res.headers.get("Content-Type") || "";
     // A link to a web page, or a login/error page instead of the media.
     if (/^text\/html/i.test(type)) {
-      throw new Error("這個連結是網頁，不是檔案。若是影片頁面，請改用「用 yt-dlp 下載」。");
+      throw new Error(t("errIsWebPage"));
     }
     await checkSize(res);
     blob = await res.blob();
@@ -167,7 +169,7 @@ async function checkSize(res) {
   const max = ping?.ok ? (await ping.json()).max_bytes : 0;
   if (max && size > max) {
     res.body?.cancel();
-    throw new Error(`檔案有 ${(size / 2 ** 30).toFixed(1)} GB，超過 ${(max / 2 ** 30).toFixed(1)} GB 的上限，可在 OrangeLink 設定調整。`);
+    throw new Error(t("errFileTooLarge", [(size / 2 ** 30).toFixed(1), (max / 2 ** 30).toFixed(1)]));
   }
 }
 
@@ -220,7 +222,7 @@ async function fetchWithReferer(src, pageUrl) {
   try {
     return await fetch(src, { credentials: "include" });
   } catch {
-    throw new Error("無法下載這個檔案，網站可能阻擋了連線。");
+    throw new Error(t("errFetchBlocked"));
   } finally {
     if (cleanReferer) await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: [id] });
   }
@@ -243,7 +245,7 @@ async function blobFromPage(tab, frameId, src) {
     },
     args: [src],
   });
-  if (!result?.result) throw new Error("無法從頁面取得這張圖片。");
+  if (!result?.result) throw new Error(t("errBlobImage"));
   return await (await fetch(result.result)).blob();
 }
 

@@ -483,6 +483,11 @@ const EXTENSION_FILES: &[(&str, &[u8])] = &[
     ("popup.js", include_bytes!("../extension/popup.js")),
     ("icon48.png", include_bytes!("../extension/icon48.png")),
     ("icon128.png", include_bytes!("../extension/icon128.png")),
+    ("_locales/zh_TW/messages.json", include_bytes!("../extension/_locales/zh_TW/messages.json")),
+    ("_locales/zh_CN/messages.json", include_bytes!("../extension/_locales/zh_CN/messages.json")),
+    ("_locales/en/messages.json", include_bytes!("../extension/_locales/en/messages.json")),
+    ("_locales/ja/messages.json", include_bytes!("../extension/_locales/ja/messages.json")),
+    ("_locales/ko/messages.json", include_bytes!("../extension/_locales/ko/messages.json")),
 ];
 
 /// Writes the bundled extension where the browser can load it from.
@@ -491,7 +496,11 @@ pub fn write_extension() -> std::io::Result<PathBuf> {
     let dir = base.join("OrangeLink").join("browser-extension");
     fs::create_dir_all(&dir)?;
     for (name, bytes) in EXTENSION_FILES {
-        fs::write(dir.join(name), bytes)?;
+        let dest = dir.join(name);
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        fs::write(&dest, bytes)?;
     }
     Ok(dir)
 }
@@ -706,6 +715,28 @@ mod tests {
         assert!(!is_web_url("https://example.com/a\r\nZoneId=0"));
         assert!(!is_web_url("https://example.com/a\nZoneId=0"));
         assert!(!is_web_url("https://example.com/\0bad"));
+    }
+
+    #[test]
+    fn extension_locales_have_matching_keys_and_valid_json() {
+        let locales: &[(&str, &[u8])] = &[
+            ("zh_TW", include_bytes!("../extension/_locales/zh_TW/messages.json")),
+            ("zh_CN", include_bytes!("../extension/_locales/zh_CN/messages.json")),
+            ("en", include_bytes!("../extension/_locales/en/messages.json")),
+            ("ja", include_bytes!("../extension/_locales/ja/messages.json")),
+            ("ko", include_bytes!("../extension/_locales/ko/messages.json")),
+        ];
+        let mut base_keys: Option<std::collections::BTreeSet<String>> = None;
+        for (lang, bytes) in locales {
+            let parsed: serde_json::Map<String, serde_json::Value> =
+                serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("{lang} messages.json invalid JSON: {e}"));
+            let keys: std::collections::BTreeSet<String> = parsed.keys().cloned().collect();
+            assert!(!keys.is_empty(), "{lang} messages.json must not be empty");
+            match &base_keys {
+                None => base_keys = Some(keys),
+                Some(expected) => assert_eq!(&keys, expected, "{lang} messages.json keys mismatch zh_TW"),
+            }
+        }
     }
 }
 

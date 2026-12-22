@@ -61,6 +61,12 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      - name: Check browser extension syntax
+        shell: pwsh
+        run: |
+          node --check extension/background.js
+          node --check extension/popup.js
+
   # Known vulnerabilities in the dependencies (RustSec advisory database).
   audit:
     runs-on: ubuntu-latest

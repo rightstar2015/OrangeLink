@@ -57,6 +57,8 @@ impl App {
         // The last video's 9:16 frame would otherwise be given to the next one's clips.
         self.clear_studio();
         self.viewer = Some(Viewer::new(id.clone()));
+        self.viewer_lut_tex = None;
+        self.viewer_lut_rx = None;
         // Holding an arrow key steps through many items: load only where it stops.
         self.viewer_loading = Some((id, self.now + VIEWER_SETTLE));
         self.egui_ctx.request_repaint_after(std::time::Duration::from_secs_f64(VIEWER_SETTLE));
@@ -134,6 +136,81 @@ impl App {
                 }
             }
             Reply::Lost => self.audio_tracks_rx = None,
+        }
+    }
+
+    /// Returns cached `(id, name)` entries for `.cube` LUT files in the open library,
+    /// rebuilt only when `lib.revision` changes.
+    pub(crate) fn library_lut_items(&mut self) -> &[(String, String)] {
+        let Some(lib) = &self.lib else {
+            self.lut_items_cache = (u64::MAX, Vec::new());
+            return &self.lut_items_cache.1;
+        };
+        if self.lut_items_cache.0 != lib.revision {
+            let mut items: Vec<(String, String)> = lib
+                .items
+                .values()
+                .filter(|it| !it.deleted && it.ext.eq_ignore_ascii_case("cube"))
+                .map(|it| (it.id.clone(), it.name.clone()))
+                .collect();
+            items.sort_by_key(|a| a.1.to_lowercase());
+            self.lut_items_cache = (lib.revision, items);
+        }
+        &self.lut_items_cache.1
+    }
+
+    /// Applies (or clears) a non-destructive `.cube` LUT preview on the current viewer image
+    /// using a background worker thread.
+    pub(crate) fn set_viewer_lut(&mut self, lut_id: Option<String>) {
+        let Some(v) = &mut self.viewer else { return };
+        if v.preview_lut == lut_id {
+            return;
+        }
+        v.preview_lut = lut_id.clone();
+        let item_id = v.id.clone();
+        self.viewer_lut_tex = None;
+        self.viewer_lut_rx = None;
+        let Some(lid) = lut_id else { return };
+        let Some(lib) = &self.lib else { return };
+        let (Some(it), Some(lut_it)) = (lib.items.get(&item_id), lib.items.get(&lid)) else { return };
+        let img_path = lib.file_path(it);
+        let lut_path = lib.file_path(lut_it);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = self.egui_ctx.clone();
+        std::thread::spawn(move || {
+            let out = crate::imaging::render_image_with_cube_lut(&img_path, &lut_path, 2560).map(|rgba| {
+                let (w, h) = rgba.dimensions();
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw())
+            });
+            let _ = tx.send(out);
+            ctx.request_repaint();
+        });
+        self.viewer_lut_rx = Some((item_id, lid, rx));
+    }
+
+    pub(super) fn poll_viewer_lut(&mut self, ctx: &egui::Context) {
+        let Some((item_id, lut_id, rx)) = &self.viewer_lut_rx else { return };
+        match state::poll(rx) {
+            Reply::Pending => {}
+            Reply::Done(img) => {
+                let (item_id, lut_id) = (item_id.clone(), lut_id.clone());
+                self.viewer_lut_rx = None;
+                let still_wanted = self
+                    .viewer
+                    .as_ref()
+                    .is_some_and(|v| v.id == item_id && v.preview_lut.as_deref() == Some(lut_id.as_str()));
+                if still_wanted {
+                    if let Some(color_img) = img {
+                        let tex = ctx.load_texture(format!("viewer-lut-{item_id}-{lut_id}"), color_img, egui::TextureOptions::LINEAR);
+                        self.viewer_lut_tex = Some((item_id, lut_id, tex));
+                    } else {
+                        self.toast(t!("無法套用這個 .cube LUT 預覽"));
+                    }
+                }
+            }
+            Reply::Lost => {
+                self.viewer_lut_rx = None;
+            }
         }
     }
 

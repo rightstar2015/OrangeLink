@@ -1727,5 +1727,8 @@
   "加上標籤：{list}": "Add tags: {list}",
   "確認套用（可 Ctrl+Z 復原）": "Apply (Ctrl+Z to undo)",
   "關閉預覽": "Close preview",
+  "無（原圖）": "None (Original)",
+  "套用資源庫內的 .cube LUT 即時預覽（僅預覽，不改原檔）": "Preview a library .cube LUT non-destructively (does not modify the file)",
+  "無法套用這個 .cube LUT 預覽": "Could not apply this .cube LUT preview",
   "🛡 安全檢查已啟用：自動攔截可執行檔／腳本，並禁止監看系統資料夾與資源庫本身。": "🛡 Security guard active: blocks executables/scripts, OS system folders, and the library folder itself."
 }

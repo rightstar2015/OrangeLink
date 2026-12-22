@@ -411,6 +411,38 @@ impl CubeLut {
     }
 }
 
+/// Applies a parsed `.cube` LUT to every pixel of an RGBA image, preserving alpha.
+pub fn apply_cube_lut_to_rgba(img: &image::RgbaImage, lut: &CubeLut) -> image::RgbaImage {
+    let (w, h) = img.dimensions();
+    let mut out = image::RgbaImage::new(w, h);
+    for (dst, src) in out.pixels_mut().zip(img.pixels()) {
+        let mapped = lut.apply([src[0] as f32 / 255.0, src[1] as f32 / 255.0, src[2] as f32 / 255.0]);
+        *dst = image::Rgba([
+            (mapped[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (mapped[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+            (mapped[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            src[3],
+        ]);
+    }
+    out
+}
+
+/// Decodes an image (capped at `max_side`) and applies a `.cube` LUT non-destructively.
+pub fn render_image_with_cube_lut(image_path: &Path, lut_path: &Path, max_side: u32) -> Option<image::RgbaImage> {
+    if std::fs::metadata(lut_path).ok()?.len() > 32 << 20 {
+        return None;
+    }
+    let text = std::fs::read_to_string(lut_path).ok()?;
+    let lut = parse_cube_lut(&text)?;
+    let decoded = decode_file(image_path).ok()?;
+    let resized = if max_side > 0 && (decoded.width() > max_side || decoded.height() > max_side) {
+        decoded.thumbnail(max_side, max_side)
+    } else {
+        decoded
+    };
+    Some(apply_cube_lut_to_rgba(&resized.to_rgba8(), &lut))
+}
+
 /// Renders a Before (left) / After (right) color-grading preview card for a `.cube` LUT,
 /// with sky/skin/foliage/warm-sunset gradients above and 8 ColorChecker swatches below.
 pub fn render_cube_lut_specimen(path: &Path, width: u32, height: u32) -> Option<image::RgbaImage> {
@@ -677,5 +709,40 @@ LUT_3D_SIZE 2
         assert_eq!(parse_svg_dimensions(r#"<svg width="800px" height="600px" viewBox="0 0 100 100"></svg>"#), Some((800, 600)));
         assert_eq!(parse_svg_dimensions(r#"<svg width="100%" height="100%" viewBox="0, 0, 1080, 1920"></svg>"#), Some((1080, 1920)));
         assert_eq!(parse_svg_dimensions("<html></html>"), None);
+    }
+
+    #[test]
+    fn apply_cube_lut_to_rgba_preserves_alpha_and_transforms_rgb() {
+        let cube = "\
+LUT_3D_SIZE 2
+0.0 0.0 0.0
+0.1 0.9 0.9
+0.0 1.0 0.0
+1.0 1.0 0.0
+0.0 0.0 1.0
+1.0 0.0 1.0
+0.0 1.0 1.0
+1.0 1.0 1.0
+";
+        let lut = parse_cube_lut(cube).expect("valid LUT");
+        let mut img = image::RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 128]));
+        img.put_pixel(1, 0, image::Rgba([0, 0, 0, 42]));
+        let graded = apply_cube_lut_to_rgba(&img, &lut);
+        let p0 = graded.get_pixel(0, 0).0;
+        assert_eq!(p0[3], 128, "alpha preserved");
+        assert!(p0[0] < 40 && p0[1] > 210 && p0[2] > 210, "red mapped via LUT: {p0:?}");
+        assert_eq!(graded.get_pixel(1, 0).0, [0, 0, 0, 42]);
+
+        let tmp = std::env::temp_dir().join(format!("orangelink-lut-img-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let img_path = tmp.join("src.png");
+        let lut_path = tmp.join("look.cube");
+        img.save(&img_path).unwrap();
+        std::fs::write(&lut_path, cube).unwrap();
+        let rendered = render_image_with_cube_lut(&img_path, &lut_path, 64).expect("rendered");
+        assert_eq!(rendered.dimensions(), (2, 1));
+        assert_eq!(rendered.get_pixel(0, 0).0[3], 128);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

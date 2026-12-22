@@ -812,11 +812,13 @@ pub struct Viewer {
     pub flip_h: bool,
     /// Draw a checkerboard behind transparent images.
     pub checkerboard: bool,
+    /// Optional library item ID of a `.cube` LUT applied non-destructively in the viewer.
+    pub preview_lut: Option<String>,
 }
 
 impl Viewer {
     pub fn new(id: String) -> Self {
-        Self { id, zoom: 1.0, pan: egui::Vec2::ZERO, rotate_cw: 0, flip_h: false, checkerboard: false }
+        Self { id, zoom: 1.0, pan: egui::Vec2::ZERO, rotate_cw: 0, flip_h: false, checkerboard: false, preview_lut: None }
     }
 }
 
@@ -1093,6 +1095,12 @@ pub struct App {
     cep_install_rx: Option<Receiver<Result<crate::nle::CepInstallReport, String>>>,
     /// Cached dry-run result for applying `auto_rules` in Settings: `(selected_only, plan)`.
     pub(crate) auto_rules_preview: Option<(bool, crate::library::AutoRulesPlan)>,
+    /// Live non-destructive `.cube` LUT texture for the viewer: `(item_id, lut_id, tex)`.
+    pub(crate) viewer_lut_tex: Option<(String, String, egui::TextureHandle)>,
+    /// Background `.cube` LUT render for the viewer: `(item_id, lut_id, rx)`.
+    pub(crate) viewer_lut_rx: Option<(String, String, Receiver<Option<egui::ColorImage>>)>,
+    /// Cached list of `.cube` LUT items `(id, name)` keyed by `lib.revision`.
+    pub(crate) lut_items_cache: (u64, Vec<(String, String)>),
     /// The user chose to close despite a failed save: let the close through.
     force_close: bool,
     /// New items not yet offered to the AI assistant.
@@ -1317,6 +1325,9 @@ impl App {
             update: UpdateState::Latest,
             cep_install_rx: None,
             auto_rules_preview: None,
+            viewer_lut_tex: None,
+            viewer_lut_rx: None,
+            lut_items_cache: (u64::MAX, Vec::new()),
             force_close: false,
             ai_hint: 0,
             title_bar_dark: None,
@@ -1569,6 +1580,9 @@ impl App {
     fn switch_library(&mut self, path: PathBuf) {
         self.stop_library_jobs();
         self.auto_rules_preview = None;
+        self.viewer_lut_tex = None;
+        self.viewer_lut_rx = None;
+        self.lut_items_cache = (u64::MAX, Vec::new());
         self.lib = None;
         self.lib_lock = None;
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1598,6 +1612,8 @@ impl App {
         self.signals = None;
         self.viewer_loading = None;
         self.viewer_start = None;
+        self.viewer_lut_tex = None;
+        self.viewer_lut_rx = None;
         self.clear_studio();
     }
 
@@ -2332,6 +2348,7 @@ impl eframe::App for App {
         self.poll_subtitle_index();
         self.finish_viewer_open();
         self.poll_audio_tracks();
+        self.poll_viewer_lut(ctx);
         self.poll_pdf(ctx);
         self.poll_signals();
         self.poll_stream();

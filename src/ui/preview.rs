@@ -172,6 +172,7 @@ impl App {
         let Some(v) = &self.viewer else { return };
         let id = v.id.clone();
         let (mut zoom, mut pan, mut rotate_cw, mut flip_h, mut checkerboard) = (v.zoom, v.pan, v.rotate_cw, v.flip_h, v.checkerboard);
+        let preview_lut = v.preview_lut.clone();
         let has_player = self.player.as_ref().is_some_and(|p| p.id == id);
         if has_player {
             egui::SidePanel::right("viewer-side")
@@ -237,10 +238,14 @@ impl App {
             .and_then(|p| p.texture.as_ref())
             .map(|t| (t.id(), t.size_vec2()));
         let pdf = self.pdf.as_ref().filter(|p| p.id == id).map(|p| (p.page, p.total, p.error.clone(), p.pages.get(&p.page).map(|t| (t.id(), t.size_vec2()))));
+        let lut_tex = preview_lut
+            .as_deref()
+            .and_then(|lid| self.viewer_lut_tex.as_ref().filter(|(iid, l, _)| iid == &id && l == lid))
+            .map(|(_, _, tex)| (tex.id(), tex.size_vec2()));
         let tex = match &pdf {
             // Page 1 can stand in with its thumbnail while it renders.
             Some((page, _, _, shown)) => shown.or_else(|| if *page == 0 { self.thumb_tex(&id) } else { None }),
-            None => player_tex.or(full).or_else(|| self.thumb_tex(&id)),
+            None => player_tex.or(lut_tex).or(full).or_else(|| self.thumb_tex(&id)),
         };
         let raw_img_size = match (width, tex) {
             (_, Some((_, size))) if pdf.is_some() => size,
@@ -393,6 +398,33 @@ impl App {
                                     }
                                     if kind == MediaKind::Image && ui.selectable_label(checkerboard, "▦").on_hover_text(t!("顯示透明底棋盤格")).clicked() {
                                         checkerboard = !checkerboard;
+                                    }
+                                    if kind == MediaKind::Image && decodable {
+                                        let luts = self.library_lut_items().to_vec();
+                                        if !luts.is_empty() || preview_lut.is_some() {
+                                            let selected_label = preview_lut
+                                                .as_deref()
+                                                .and_then(|lid| luts.iter().find(|(id, _)| id == lid).map(|(_, n)| format!("🎨 {n}")))
+                                                .unwrap_or_else(|| "🎨 LUT".to_string());
+                                            let mut next_lut = preview_lut.clone();
+                                            if self.viewer_lut_rx.is_some() {
+                                                ui.spinner();
+                                            }
+                                            egui::ComboBox::from_id_salt("viewer-lut")
+                                                .width(110.0)
+                                                .selected_text(selected_label)
+                                                .show_ui(ui, |ui| {
+                                                    ui.selectable_value(&mut next_lut, None, t!("無（原圖）"));
+                                                    for (lid, lname) in &luts {
+                                                        ui.selectable_value(&mut next_lut, Some(lid.clone()), lname);
+                                                    }
+                                                })
+                                                .response
+                                                .on_hover_text(t!("套用資源庫內的 .cube LUT 即時預覽（僅預覽，不改原檔）"));
+                                            if next_lut != preview_lut {
+                                                self.set_viewer_lut(next_lut);
+                                            }
+                                        }
                                     }
                                     ui.separator();
                                 }

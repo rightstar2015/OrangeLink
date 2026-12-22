@@ -15,6 +15,7 @@ pub use integrity::IntegrityFix;
 mod history;
 pub mod jobs;
 mod keys;
+mod lifecycle;
 mod mcp_tools;
 mod palette;
 pub mod tools_check;
@@ -25,6 +26,7 @@ mod smart_edit;
 pub mod state;
 pub mod subtitle_edit;
 mod subtitle_index;
+mod thumbs;
 mod viewer;
 mod watch_folders;
 mod whisper_ui;
@@ -970,6 +972,8 @@ pub struct App {
     pub lib_loading: Option<(PathBuf, Receiver<LibOpened>)>,
     /// Keeps other OrangeLink windows from opening the same library.
     lib_lock: Option<LibraryLock>,
+    /// Monotonically incremented whenever switching libraries so stale background tasks are dropped.
+    pub(super) lib_epoch: u64,
     /// Imports requested before the library finished loading (command line):
     /// (the library they are for, the paths).
     pending_import: Option<(PathBuf, Vec<PathBuf>)>,
@@ -1064,7 +1068,7 @@ pub struct App {
     pub audio_track: usize,
     /// Audio tracks discovered in the background for the item open in the viewer.
     pub audio_tracks: Vec<crate::media::AudioTrackInfo>,
-    audio_tracks_rx: Option<(String, Receiver<Vec<crate::media::AudioTrackInfo>>)>,
+    audio_tracks_rx: Option<state::LibraryTask<(String, Vec<crate::media::AudioTrackInfo>)>>,
     /// Chat and loudness curves of the item in the preview.
     pub signals: Option<highlights::Signals>,
     /// 整場處理.
@@ -1097,8 +1101,8 @@ pub struct App {
     pub(crate) auto_rules_preview: Option<(bool, crate::library::AutoRulesPlan)>,
     /// Live non-destructive `.cube` LUT texture for the viewer: `(item_id, lut_id, tex)`.
     pub(crate) viewer_lut_tex: Option<(String, String, egui::TextureHandle)>,
-    /// Background `.cube` LUT render for the viewer: `(item_id, lut_id, rx)`.
-    pub(crate) viewer_lut_rx: Option<(String, String, Receiver<Option<egui::ColorImage>>)>,
+    /// Background `.cube` LUT render for the viewer.
+    pub(crate) viewer_lut_rx: Option<state::LibraryTask<(String, String, Option<egui::ColorImage>)>>,
     /// Cached list of `.cube` LUT items `(id, name)` keyed by `lib.revision`.
     pub(crate) lut_items_cache: (u64, Vec<(String, String)>),
     /// The user chose to close despite a failed save: let the close through.
@@ -1259,6 +1263,7 @@ impl App {
             egui_ctx: ctx.clone(),
             lib_loading: None,
             lib_lock: None,
+            lib_epoch: 0,
             pending_import: None,
             mcp: Service::Off,
             web: Service::Off,
@@ -1414,22 +1419,6 @@ impl App {
         }
     }
 
-    /// Returns the thumbnail texture if loaded; otherwise queues it for loading.
-    pub fn thumb_tex(&self, id: &str) -> Option<(egui::TextureId, egui::Vec2)> {
-        match self.thumbs.tex.get(id) {
-            Some(t) => {
-                t.last_used.set(self.frame);
-                Some((t.tex.id(), t.tex.size_vec2()))
-            }
-            None => {
-                if !self.thumbs.failed.contains(id) {
-                    self.thumbs.wants.borrow_mut().push(id.to_string());
-                }
-                None
-            }
-        }
-    }
-
     /// Selected ids in display order (selected items outside the current view last).
     /// The selection's shared rating, tags and field values, computed once per
     /// change instead of every frame (a select-all of a large library is slow to scan).
@@ -1538,6 +1527,7 @@ impl App {
     /// written stay in the old library's folder. The subtitle index restarts
     /// for the new library once it is open.
     fn stop_library_jobs(&mut self) {
+        self.lib_epoch = self.lib_epoch.wrapping_add(1);
         let mut stopped = self.library_jobs();
         if let Some(run) = self.import.take() {
             run.cancel.store(true, Ordering::Relaxed);
@@ -1896,74 +1886,6 @@ impl App {
         (v.into_iter().map(|it| it.id.clone()).collect(), groups)
     }
 
-    fn poll_loader(&mut self, ctx: &egui::Context) {
-        while let Ok(loaded) = self.loader.rx.try_recv() {
-            match loaded.kind {
-                Kind::Thumb => {
-                    self.thumbs.pending.remove(&loaded.id);
-                    match loaded.image {
-                        _ if loaded.skipped => {} // asked for again if it comes back on screen
-                        Some(img) => {
-                            let bytes = img.width() * img.height() * 4;
-                            let tex = ctx.load_texture(format!("thumb-{}", loaded.id), img, egui::TextureOptions::LINEAR);
-                            self.thumbs.tex.insert(loaded.id, Thumb { tex, bytes, last_used: Cell::new(self.frame) });
-                        }
-                        None => {
-                            self.thumbs.failed.insert(loaded.id);
-                        }
-                    }
-                }
-                Kind::Compare => {
-                    if let (Some(cmp), Some(img)) = (self.compare.as_mut().filter(|c| c.ids.contains(&loaded.id)), loaded.image) {
-                        let tex = ctx.load_texture(format!("compare-{}", loaded.id), img, egui::TextureOptions::LINEAR);
-                        cmp.tex.insert(loaded.id, tex);
-                    }
-                }
-                Kind::Full => {
-                    let shown = self.viewer.as_ref().is_some_and(|v| v.id == loaded.id);
-                    // Textures only for the item still in the preview.
-                    let animated = !loaded.frames.is_empty();
-                    let frames = if !shown {
-                        None
-                    } else if animated {
-                        Some(
-                            loaded
-                                .frames
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, (img, delay))| {
-                                    (ctx.load_texture(format!("anim-{}-{i}", loaded.id), img, egui::TextureOptions::LINEAR), delay)
-                                })
-                                .collect(),
-                        )
-                    } else {
-                        loaded.image.map(|img| vec![(ctx.load_texture(format!("full-{}", loaded.id), img, egui::TextureOptions::LINEAR), 0.0)])
-                    };
-                    self.full.finish(loaded.id, shown, frames, animated, self.now);
-                }
-            }
-        }
-    }
-
-    fn request_full(&mut self, id: &str) {
-        if !self.full.needs_request(id) {
-            return;
-        }
-        let Some(lib) = &self.lib else { return };
-        let Some(it) = lib.items.get(id) else { return };
-        if !imaging::SUPPORTED_EXTS.contains(&it.ext.as_str())
-            && !crate::font_sample::FONT_EXTS.contains(&it.ext.as_str())
-            && it.ext != "cube"
-        {
-            // Not decodable here; the viewer shows the thumbnail or an icon.
-            // The previous item's textures are not needed any more.
-            self.full.close();
-            return;
-        }
-        self.loader.request_full(id.to_string(), lib.file_path(it));
-        self.full.start(id.to_string());
-    }
-
     fn process_thumb_wants(&mut self) {
         let wants = std::mem::take(&mut *self.thumbs.wants.borrow_mut());
         if !wants.is_empty() {
@@ -1984,13 +1906,6 @@ impl App {
                 );
                 self.thumbs.pending.insert(id);
             }
-        }
-    }
-
-    fn evict_thumbs(&mut self) {
-        let used = self.thumbs.tex.iter().map(|(id, t)| (id.clone(), t.last_used.get(), t.bytes)).collect();
-        for id in lru_victims(used, self.frame, THUMB_BYTES) {
-            self.thumbs.tex.remove(&id);
         }
     }
 
@@ -2487,54 +2402,6 @@ impl eframe::App for App {
             }
             ctx.request_repaint_after(std::time::Duration::from_secs(2));
         }
-    }
-}
-
-impl App {
-    /// Saves before the window closes. If saving fails the close is cancelled
-    /// and the user picks between staying (to fix it and retry) and closing anyway.
-    fn guard_close(&mut self, ctx: &egui::Context) {
-        if self.force_close || !ctx.input(|i| i.viewport().close_requested()) {
-            return;
-        }
-        let Some(lib) = &mut self.lib else { return };
-        if let Err(e) = lib.flush() {
-            crate::log::error("save", format!("關閉前儲存失敗：{e:#}"));
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.dialog = Some(Dialog::Confirm {
-                message: t!("有修改沒能儲存：\n{e}\n\n按「確定」仍要關閉，沒存到的修改會遺失。\n按「取消」留在程式中，處理好問題（例如關掉鎖住檔案的程式、清出磁碟空間）後再關閉一次即可重試。", e = format!("{:#}", e)),
-                on_yes: Confirmed::CloseUnsaved,
-            });
-        }
-    }
-
-    /// Keeps `config.window` up to date (saved on exit). While maximized or
-    /// minimized only the flag changes, so the normal size is kept for restoring.
-    fn track_window(&mut self, ctx: &egui::Context) {
-        let (outer, inner, maximized, minimized, ppp) = ctx.input(|i| {
-            let v = i.viewport();
-            (v.outer_rect, v.inner_rect, v.maximized, v.minimized, v.native_pixels_per_point)
-        });
-        if minimized == Some(true) {
-            return;
-        }
-        let maximized = maximized.unwrap_or(false);
-        let mut geom = self.config.window;
-        match (geom.as_mut(), outer, inner) {
-            (Some(g), _, _) if maximized => g.maximized = true,
-            (_, Some(o), Some(r)) if !maximized => {
-                geom = Some(crate::config::WindowGeom {
-                    x: o.min.x,
-                    y: o.min.y,
-                    w: r.width(),
-                    h: r.height(),
-                    maximized: false,
-                    ppp: ppp.unwrap_or(1.0),
-                });
-            }
-            _ => {}
-        }
-        self.config.window = geom;
     }
 }
 

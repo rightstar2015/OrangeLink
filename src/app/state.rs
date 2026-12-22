@@ -56,6 +56,33 @@ pub fn take<T>(slot: &mut Option<Receiver<T>>) -> Reply<T> {
     reply
 }
 
+/// A background job tied to a specific open-library generation (`lib_epoch`).
+/// If the user switches libraries before the worker finishes, `poll_for` drops
+/// the stale task automatically so cross-library results can never leak.
+pub struct LibraryTask<T> {
+    pub epoch: u64,
+    rx: Receiver<T>,
+}
+
+impl<T> LibraryTask<T> {
+    pub fn new(epoch: u64, rx: Receiver<T>) -> Self {
+        Self { epoch, rx }
+    }
+
+    pub fn poll_for(slot: &mut Option<Self>, current_epoch: u64) -> Reply<T> {
+        let Some(task) = slot.as_ref() else { return Reply::Pending };
+        if task.epoch != current_epoch {
+            *slot = None;
+            return Reply::Pending;
+        }
+        let reply = poll(&task.rx);
+        if !matches!(reply, Reply::Pending) {
+            *slot = None;
+        }
+        reply
+    }
+}
+
 /// Whether the thread answering on `rx` has ended (it dropped its sender);
 /// whatever it sent in between is read and dropped.
 pub fn ended<T>(rx: &Receiver<T>) -> bool {
@@ -434,5 +461,22 @@ mod tests {
         assert!(e.is("x", true));
         assert!(!e.is("x", false) && !e.is("y", true));
         assert!(!e.focused);
+    }
+
+    #[test]
+    fn library_task_drops_stale_epoch_results_on_library_switch() {
+        let (tx_old, rx_old) = std::sync::mpsc::channel::<u32>();
+        let mut slot = Some(LibraryTask::new(1, rx_old));
+        tx_old.send(42).unwrap();
+        // Library switched to epoch 2 before poll: stale result must be dropped.
+        assert_eq!(LibraryTask::poll_for(&mut slot, 2), Reply::Pending);
+        assert!(slot.is_none());
+
+        let (tx_cur, rx_cur) = std::sync::mpsc::channel::<u32>();
+        let mut slot = Some(LibraryTask::new(2, rx_cur));
+        assert_eq!(LibraryTask::poll_for(&mut slot, 2), Reply::Pending);
+        tx_cur.send(99).unwrap();
+        assert_eq!(LibraryTask::poll_for(&mut slot, 2), Reply::Done(99));
+        assert!(slot.is_none());
     }
 }

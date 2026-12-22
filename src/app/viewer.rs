@@ -117,25 +117,20 @@ impl App {
         let path = lib.file_path(it);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.egui_ctx.clone();
+        let item_id = id.to_string();
         std::thread::spawn(move || {
-            let _ = tx.send(crate::media::probe_audio_tracks(&ff, &path));
+            let tracks = crate::media::probe_audio_tracks(&ff, &path);
+            let _ = tx.send((item_id, tracks));
             ctx.request_repaint();
         });
-        self.audio_tracks_rx = Some((id.to_string(), rx));
+        self.audio_tracks_rx = Some(state::LibraryTask::new(self.lib_epoch, rx));
     }
 
     pub(super) fn poll_audio_tracks(&mut self) {
-        let Some((id, rx)) = &self.audio_tracks_rx else { return };
-        match state::poll(rx) {
-            Reply::Pending => {}
-            Reply::Done(tracks) => {
-                let id = id.clone();
-                self.audio_tracks_rx = None;
-                if self.viewer.as_ref().is_some_and(|v| v.id == id) {
-                    self.audio_tracks = tracks;
-                }
+        if let Reply::Done((id, tracks)) = state::LibraryTask::poll_for(&mut self.audio_tracks_rx, self.lib_epoch) {
+            if self.viewer.as_ref().is_some_and(|v| v.id == id) {
+                self.audio_tracks = tracks;
             }
-            Reply::Lost => self.audio_tracks_rx = None,
         }
     }
 
@@ -177,39 +172,31 @@ impl App {
         let lut_path = lib.file_path(lut_it);
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = self.egui_ctx.clone();
+        let (tx_item, tx_lut) = (item_id, lid);
         std::thread::spawn(move || {
             let out = crate::imaging::render_image_with_cube_lut(&img_path, &lut_path, 2560).map(|rgba| {
                 let (w, h) = rgba.dimensions();
                 egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw())
             });
-            let _ = tx.send(out);
+            let _ = tx.send((tx_item, tx_lut, out));
             ctx.request_repaint();
         });
-        self.viewer_lut_rx = Some((item_id, lid, rx));
+        self.viewer_lut_rx = Some(state::LibraryTask::new(self.lib_epoch, rx));
     }
 
     pub(super) fn poll_viewer_lut(&mut self, ctx: &egui::Context) {
-        let Some((item_id, lut_id, rx)) = &self.viewer_lut_rx else { return };
-        match state::poll(rx) {
-            Reply::Pending => {}
-            Reply::Done(img) => {
-                let (item_id, lut_id) = (item_id.clone(), lut_id.clone());
-                self.viewer_lut_rx = None;
-                let still_wanted = self
-                    .viewer
-                    .as_ref()
-                    .is_some_and(|v| v.id == item_id && v.preview_lut.as_deref() == Some(lut_id.as_str()));
-                if still_wanted {
-                    if let Some(color_img) = img {
-                        let tex = ctx.load_texture(format!("viewer-lut-{item_id}-{lut_id}"), color_img, egui::TextureOptions::LINEAR);
-                        self.viewer_lut_tex = Some((item_id, lut_id, tex));
-                    } else {
-                        self.toast(t!("無法套用這個 .cube LUT 預覽"));
-                    }
+        if let Reply::Done((item_id, lut_id, img)) = state::LibraryTask::poll_for(&mut self.viewer_lut_rx, self.lib_epoch) {
+            let still_wanted = self
+                .viewer
+                .as_ref()
+                .is_some_and(|v| v.id == item_id && v.preview_lut.as_deref() == Some(lut_id.as_str()));
+            if still_wanted {
+                if let Some(color_img) = img {
+                    let tex = ctx.load_texture(format!("viewer-lut-{item_id}-{lut_id}"), color_img, egui::TextureOptions::LINEAR);
+                    self.viewer_lut_tex = Some((item_id, lut_id, tex));
+                } else {
+                    self.toast(t!("無法套用這個 .cube LUT 預覽"));
                 }
-            }
-            Reply::Lost => {
-                self.viewer_lut_rx = None;
             }
         }
     }

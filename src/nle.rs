@@ -137,6 +137,8 @@ pub struct NleClipPayload {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subtitle_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub score: Option<f32>,
 }
 
 impl NleClipPayload {
@@ -166,6 +168,7 @@ impl NleClipPayload {
             crop_x: None,
             note: None,
             subtitle_path,
+            score: None,
         }
     }
 
@@ -176,6 +179,7 @@ impl NleClipPayload {
         payload.label = Some(clip.name.clone());
         payload.crop_x = clip.crop_x;
         payload.note = clip.note.clone();
+        payload.score = clip.score;
         payload
     }
 
@@ -426,7 +430,8 @@ pub fn build_fcp7_xml(req: &NleRequest) -> String {
 
         let file_tag = if first_ref {
             let url = path_url(Path::new(&clip.path));
-            let (w, h) = (clip.width.max(seq_w), clip.height.max(seq_h));
+            let w = if clip.width > 0 { clip.width } else { seq_w };
+            let h = if clip.height > 0 { clip.height } else { seq_h };
             let file_media = if is_audio {
                 audio_chars.to_string()
             } else {
@@ -472,9 +477,26 @@ pub fn build_fcp7_xml(req: &NleRequest) -> String {
             );
         }
 
-        if clip.label.is_some() || clip.note.is_some() {
-            let comment = clip.note.as_deref().map(escape_xml).unwrap_or_default();
-            let _ = writeln!(markers, "  <marker><name>{title}</name><comment>{comment}</comment><in>{start}</in><out>-1</out></marker>");
+        if clip.label.is_some() || clip.note.is_some() || clip.score.is_some() {
+            let mut comment_parts = Vec::new();
+            if let Some(note) = clip.note.as_deref().filter(|n| !n.trim().is_empty()) {
+                comment_parts.push(note.trim().to_string());
+            }
+            if let Some(sc) = clip.score.filter(|s| s.is_finite()) {
+                comment_parts.push(format!("[score {sc:.2}]"));
+            }
+            let comment = escape_xml(&comment_parts.join(" "));
+            let color_tag = clip.score.filter(|s| s.is_finite()).map(|sc| {
+                let (r, g, b) = if sc >= 0.8 {
+                    (229, 57, 53)
+                } else if sc >= 0.5 {
+                    (251, 140, 0)
+                } else {
+                    (67, 160, 71)
+                };
+                format!("<color><alpha>0</alpha><red>{r}</red><green>{g}</green><blue>{b}</blue></color>")
+            }).unwrap_or_default();
+            let _ = writeln!(markers, "  <marker><name>{title}</name><comment>{comment}</comment><in>{start}</in><out>{end}</out>{color_tag}</marker>");
         }
         cursor = end;
     }
@@ -507,6 +529,16 @@ const PREMIERE_JSX_HELPERS: &str = r#"function OrangeLink_FindOrCreateBin(name) 
   return root.createBin(name);
 }
 
+function OrangeLink_FindOrCreateSubBin(parent, name) {
+  for (var i = 0; i < parent.children.numItems; i++) {
+    var child = parent.children[i];
+    if (child.type === ProjectItemType.BIN && child.name === name) {
+      return child;
+    }
+  }
+  return parent.createBin(name);
+}
+
 function OrangeLink_ProcessPayload(req) {
   if (!app || !app.project) return "no-project";
   if (!req || !req.clips || !req.clips.length) return "empty";
@@ -514,15 +546,27 @@ function OrangeLink_ProcessPayload(req) {
   var seq = app.project.activeSequence;
   var uniquePaths = [];
   var seen = {};
+  var uniqueSubs = [];
+  var seenSubs = {};
   for (var i = 0; i < req.clips.length; i++) {
     var key = String(req.clips[i].path || "").toLowerCase();
     if (key && !seen[key]) {
       seen[key] = true;
       uniquePaths.push(req.clips[i].path);
     }
+    var subPath = req.clips[i].subtitle_path;
+    var subKey = subPath ? String(subPath).toLowerCase() : "";
+    if (subKey && !seenSubs[subKey]) {
+      seenSubs[subKey] = true;
+      uniqueSubs.push(subPath);
+    }
   }
   if (uniquePaths.length > 0) {
     app.project.importFiles(uniquePaths, true, bin, false);
+  }
+  if (uniqueSubs.length > 0) {
+    var subBin = OrangeLink_FindOrCreateSubBin(bin, "Subtitles");
+    app.project.importFiles(uniqueSubs, true, subBin, false);
   }
   if (req.mode === "ImportToBin" || !seq) {
     return "imported:" + uniquePaths.length;
@@ -570,6 +614,23 @@ function OrangeLink_ProcessPayload(req) {
       aTrack.insertClip(itemToInsert, cursor);
     } else if (vTrack) {
       vTrack.insertClip(itemToInsert, cursor);
+    }
+    if (seq.markers && (c.label || c.note || (c.score !== null && c.score !== undefined))) {
+      try {
+        var m = seq.markers.createMarker(cursor);
+        if (m) {
+          m.name = c.label ? String(c.label) : String(c.name || "");
+          var parts = [];
+          if (c.note) parts.push(String(c.note));
+          if (c.score !== null && c.score !== undefined) parts.push("[score " + Number(c.score).toFixed(2) + "]");
+          m.comments = parts.join(" ");
+          m.end = cursor + Math.max(0.04, dur);
+          if (m.setColorByIndex && c.score !== null && c.score !== undefined) {
+            var sc = Number(c.score);
+            m.setColorByIndex(sc >= 0.8 ? 1 : (sc >= 0.5 ? 3 : 0));
+          }
+        }
+      } catch (_me) {}
     }
     cursor += Math.max(0.04, dur);
     inserted++;
@@ -1123,6 +1184,7 @@ mod tests {
             crop_x: None,
             note: Some("聊天 ×3.2".into()),
             subtitle_path: None,
+            score: None,
         }
     }
 
@@ -1278,6 +1340,52 @@ mod tests {
         assert_eq!((videos[0]["width"].as_u64(), videos[0]["height"].as_u64()), (Some(1280), Some(720)));
         assert_eq!((videos[1]["width"].as_u64(), videos[1]["height"].as_u64()), (Some(1080), Some(1920)));
         assert_eq!((videos[2]["width"].as_u64(), videos[2]["height"].as_u64()), (Some(1920), Some(1080)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fcp7_xml_and_premiere_jsx_include_range_markers_score_colors_and_subtitles() {
+        let dir = std::env::temp_dir().join(format!("orangelink-nle-markers-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let lib = crate::library::Library::create(&dir).unwrap();
+        let it: Item = serde_json::from_value(serde_json::json!({
+            "id": "v1",
+            "name": "vod",
+            "file_name": "vod.mp4",
+            "ext": "mp4",
+            "kind": "video",
+            "size": 100,
+            "added_at": 0,
+            "modified_at": 0,
+            "width": 1280,
+            "height": 720,
+            "fps": 30.0,
+            "duration": 20.0
+        }))
+        .unwrap();
+        let clip_hi = Clip { id: "c1".into(), name: "Peak".into(), start: 2.0, end: 5.0, note: Some("chat".into()), score: Some(0.92), ..Default::default() };
+        let clip_mid = Clip { id: "c2".into(), name: "Mid".into(), start: 8.0, end: 11.0, note: None, score: Some(0.6), ..Default::default() };
+        let clip_lo = Clip { id: "c3".into(), name: "Lo".into(), start: 12.0, end: 14.0, note: None, score: Some(0.2), ..Default::default() };
+        let mut p1 = NleClipPayload::from_clip(&lib, &it, &clip_hi);
+        p1.subtitle_path = Some(r"F:\Subs\vod.srt".into());
+        assert_eq!(p1.score, Some(0.92));
+        let p2 = NleClipPayload::from_clip(&lib, &it, &clip_mid);
+        let p3 = NleClipPayload::from_clip(&lib, &it, &clip_lo);
+
+        let req = NleRequest::new(NleKind::PremierePro, InsertMode::AppendToTimeline, "Markers", vec![p1, p2, p3]);
+        let xml = build_fcp7_xml(&req);
+        // 1280x720 clip is preserved (not inflated to seq_w/seq_h if different; here seq matches 1280x720).
+        assert!(xml.contains("<width>1280</width><height>720</height>"));
+        // Range markers (out == end, not -1) with score-based colors and comment text.
+        assert!(xml.contains("<marker><name>Peak</name><comment>chat [score 0.92]</comment><in>0</in><out>90</out><color><alpha>0</alpha><red>229</red><green>57</green><blue>53</blue></color></marker>"), "{xml}");
+        assert!(xml.contains("<marker><name>Mid</name><comment>[score 0.60]</comment><in>90</in><out>180</out><color><alpha>0</alpha><red>251</red><green>140</green><blue>0</blue></color></marker>"), "{xml}");
+        assert!(xml.contains("<marker><name>Lo</name><comment>[score 0.20]</comment><in>180</in><out>240</out><color><alpha>0</alpha><red>67</red><green>160</green><blue>71</blue></color></marker>"), "{xml}");
+
+        let jsx = build_premiere_jsx(&req);
+        assert!(jsx.contains("OrangeLink_FindOrCreateSubBin(bin, \"Subtitles\")"));
+        assert!(jsx.contains("seq.markers.createMarker(cursor)"));
+        assert!(jsx.contains("m.setColorByIndex("));
+        assert!(jsx.contains("vod.srt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

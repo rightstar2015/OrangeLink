@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Dry-run summary of what applying `AutoImportRule`s to a set of items would change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoRulesPlan {
+    pub matched_items: usize,
+    pub new_folders: Vec<String>,
+    pub folder_hits: Vec<(String, usize)>,
+    pub tag_hits: Vec<(String, usize)>,
+}
+
 impl Library {
     /// Tags of non-deleted items with their usage counts, sorted by name.
     pub fn tag_counts(&self) -> Vec<(String, usize)> {
@@ -485,6 +494,144 @@ impl Library {
         }
     }
 
+    fn collect_auto_rule_additions(&self, it: &Item, rules: &[crate::config::AutoImportRule]) -> (Vec<String>, Vec<String>) {
+        let mut add_folders: Vec<String> = Vec::new();
+        let mut add_tags: Vec<String> = Vec::new();
+        for rule in rules {
+            if !rule.matches(it) {
+                continue;
+            }
+            let target_folder = rule.folder_name.trim();
+            if !target_folder.is_empty() {
+                let existing_fid = self.meta.folders.iter().find(|f| f.name.eq_ignore_ascii_case(target_folder)).map(|f| &f.id);
+                let already_in = existing_fid.is_some_and(|fid| it.folders.contains(fid));
+                if !already_in && !add_folders.iter().any(|f| f.eq_ignore_ascii_case(target_folder)) {
+                    add_folders.push(target_folder.to_string());
+                }
+            }
+            for tag in rule.parsed_tags() {
+                if !it.tags.contains(&tag) && !add_tags.contains(&tag) {
+                    add_tags.push(tag);
+                }
+            }
+        }
+        (add_folders, add_tags)
+    }
+
+    /// Computes a dry-run preview of folders and tags that `rules` would add.
+    /// Pass `ids = None` to scan every non-deleted item in the library.
+    pub fn preview_auto_rules(&self, rules: &[crate::config::AutoImportRule], ids: Option<&[String]>) -> AutoRulesPlan {
+        let mut plan = AutoRulesPlan::default();
+        let mut folder_counts: HashMap<String, usize> = HashMap::new();
+        let mut folder_display: HashMap<String, String> = HashMap::new();
+        let mut tag_counts: HashMap<String, usize> = HashMap::new();
+        let mut new_folders: HashMap<String, String> = HashMap::new();
+
+        let iter: Box<dyn Iterator<Item = &Item>> = match ids {
+            Some(list) => Box::new(list.iter().filter_map(|id| self.items.get(id))),
+            None => Box::new(self.items.values()),
+        };
+
+        for it in iter.filter(|i| !i.deleted) {
+            let (add_folders, add_tags) = self.collect_auto_rule_additions(it, rules);
+            if add_folders.is_empty() && add_tags.is_empty() {
+                continue;
+            }
+            plan.matched_items += 1;
+            for f in add_folders {
+                let existing = self.meta.folders.iter().find(|x| x.name.eq_ignore_ascii_case(&f));
+                let key = f.to_ascii_lowercase();
+                let label = existing.map(|x| x.name.clone()).unwrap_or_else(|| f.clone());
+                if existing.is_none() {
+                    new_folders.entry(key.clone()).or_insert_with(|| label.clone());
+                }
+                folder_display.entry(key.clone()).or_insert(label);
+                *folder_counts.entry(key).or_default() += 1;
+            }
+            for t in add_tags {
+                *tag_counts.entry(t).or_default() += 1;
+            }
+        }
+
+        let mut nf: Vec<String> = new_folders.into_values().collect();
+        nf.sort_by_key(|s| s.to_lowercase());
+        plan.new_folders = nf;
+
+        let mut fh: Vec<(String, usize)> = folder_counts
+            .into_iter()
+            .map(|(k, n)| (folder_display.remove(&k).unwrap_or(k), n))
+            .collect();
+        fh.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        plan.folder_hits = fh;
+
+        let mut th: Vec<(String, usize)> = tag_counts.into_iter().collect();
+        th.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        plan.tag_hits = th;
+
+        plan
+    }
+
+    /// Applies `rules` to existing non-deleted items (or only `ids` if provided),
+    /// capturing item states so `App::track_structure()` records one Undo step
+    /// covering both any newly created folders and all modified items.
+    pub fn apply_auto_rules(&mut self, rules: &[crate::config::AutoImportRule], ids: Option<&[String]>) -> usize {
+        let mut plan_items: Vec<(String, Vec<String>, Vec<String>)> = Vec::new();
+        match ids {
+            Some(list) => {
+                for id in list {
+                    if let Some(it) = self.items.get(id).filter(|i| !i.deleted) {
+                        let (add_folders, add_tags) = self.collect_auto_rule_additions(it, rules);
+                        if !add_folders.is_empty() || !add_tags.is_empty() {
+                            plan_items.push((it.id.clone(), add_folders, add_tags));
+                        }
+                    }
+                }
+            }
+            None => {
+                for it in self.items.values().filter(|i| !i.deleted) {
+                    let (add_folders, add_tags) = self.collect_auto_rule_additions(it, rules);
+                    if !add_folders.is_empty() || !add_tags.is_empty() {
+                        plan_items.push((it.id.clone(), add_folders, add_tags));
+                    }
+                }
+            }
+        }
+        if plan_items.is_empty() {
+            return 0;
+        }
+        let affected: Vec<String> = plan_items.iter().map(|(id, _, _)| id.clone()).collect();
+        self.capture(&affected);
+        let mut updated = 0usize;
+        for (id, add_folders, add_tags) in plan_items {
+            let mut folder_ids = Vec::with_capacity(add_folders.len());
+            for name in add_folders {
+                let fid = self
+                    .meta
+                    .folders
+                    .iter()
+                    .find(|f| f.name.eq_ignore_ascii_case(&name))
+                    .map(|f| f.id.clone())
+                    .unwrap_or_else(|| self.add_folder(&name, None));
+                folder_ids.push(fid);
+            }
+            if let Some(it) = self.items.get_mut(&id) {
+                for fid in folder_ids {
+                    if !it.folders.contains(&fid) {
+                        it.folders.push(fid);
+                    }
+                }
+                for tag in add_tags {
+                    if !it.tags.contains(&tag) {
+                        it.tags.push(tag);
+                    }
+                }
+                updated += 1;
+            }
+            self.touch(&id);
+        }
+        updated
+    }
+
 }
 
 #[cfg(test)]
@@ -585,6 +732,79 @@ mod tests {
         assert!(lib.link_items("a", "b"), "idempotent for already-linked distinct items");
         assert_eq!(lib.linked("a").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["b"]);
         assert_eq!(lib.linked("b").iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec!["a"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_and_apply_auto_rules_creates_folders_tags_and_captures_undo() {
+        let (root, mut lib) = temp_lib("autorules");
+        let existing_fid = lib.add_folder("SFX", None);
+        let mut sfx = test_item("s1");
+        sfx.kind = crate::model::MediaKind::Audio;
+        sfx.duration = Some(4.0);
+        let mut portrait = test_item("p1");
+        portrait.width = 1080;
+        portrait.height = 1920;
+        let mut already = test_item("p2");
+        already.width = 1080;
+        already.height = 1920;
+        already.tags = vec!["Shorts".into()];
+        let mut deleted = test_item("d1");
+        deleted.width = 1080;
+        deleted.height = 1920;
+        deleted.deleted = true;
+        lib.insert_item(sfx);
+        lib.insert_item(portrait);
+        lib.insert_item(already);
+        lib.insert_item(deleted);
+
+        let rules = vec![
+            crate::config::AutoImportRule {
+                enabled: true,
+                condition: crate::config::AutoRuleMatch::ShortAudioSfx,
+                pattern: String::new(),
+                threshold_secs: 10.0,
+                folder_name: "sfx".into(),
+                tags_text: "SFX".into(),
+            },
+            crate::config::AutoImportRule {
+                enabled: true,
+                condition: crate::config::AutoRuleMatch::VerticalMedia,
+                pattern: String::new(),
+                threshold_secs: 15.0,
+                folder_name: "Vertical".into(),
+                tags_text: "Shorts".into(),
+            },
+        ];
+
+        let plan = lib.preview_auto_rules(&rules, None);
+        assert_eq!(plan.matched_items, 3, "deleted item excluded, already-tagged item still needs folder");
+        assert_eq!(plan.new_folders, vec!["Vertical"]);
+        assert_eq!(plan.folder_hits, vec![("Vertical".into(), 2), ("SFX".into(), 1)]);
+        assert_eq!(plan.tag_hits, vec![("SFX".into(), 1), ("Shorts".into(), 1)]);
+
+        // Re-running preview on just p2 only needs the Vertical folder.
+        let sub_plan = lib.preview_auto_rules(&rules, Some(&["p2".into()]));
+        assert_eq!(sub_plan.matched_items, 1);
+        assert!(sub_plan.tag_hits.is_empty());
+
+        let meta_before = lib.meta_rev;
+        let changed = lib.apply_auto_rules(&rules, None);
+        assert_eq!(changed, 3);
+        assert!(lib.meta_rev > meta_before, "new folder bumps meta_rev");
+        assert_eq!(lib.captured.len(), 3, "all modified items captured for single undo step");
+        assert!(lib.items["s1"].folders.contains(&existing_fid));
+        assert!(lib.items["s1"].tags.contains(&"SFX".into()));
+        let vertical_fid = lib.meta.folders.iter().find(|f| f.name == "Vertical").unwrap().id.clone();
+        assert!(lib.items["p1"].folders.contains(&vertical_fid));
+        assert!(lib.items["p2"].folders.contains(&vertical_fid));
+        assert_eq!(lib.items["p2"].tags, vec!["Shorts"]);
+        assert!(lib.items["d1"].folders.is_empty());
+
+        // Second apply is a no-op.
+        let plan_after = lib.preview_auto_rules(&rules, None);
+        assert_eq!(plan_after.matched_items, 0);
+        assert_eq!(lib.apply_auto_rules(&rules, None), 0);
         let _ = fs::remove_dir_all(&root);
     }
 }

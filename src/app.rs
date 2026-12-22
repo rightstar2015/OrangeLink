@@ -387,6 +387,10 @@ pub enum Action {
     AutoInstallPremiereCep,
     /// Open the NLE bridge queue/outbox folder.
     OpenNleBridgeFolder,
+    /// Compute dry-run preview for applying `auto_rules` to existing items.
+    PreviewAutoRules { selected_only: bool },
+    /// Apply `auto_rules` to existing items as one undoable step.
+    ApplyAutoRules { selected_only: bool },
     RegenerateThumbnails(Vec<String>),
     VolumeChanged,
     Undo,
@@ -1087,6 +1091,8 @@ pub struct App {
     pub update: UpdateState,
     /// Background one-click Premiere Pro CEP extension installation.
     cep_install_rx: Option<Receiver<Result<crate::nle::CepInstallReport, String>>>,
+    /// Cached dry-run result for applying `auto_rules` in Settings: `(selected_only, plan)`.
+    pub(crate) auto_rules_preview: Option<(bool, crate::library::AutoRulesPlan)>,
     /// The user chose to close despite a failed save: let the close through.
     force_close: bool,
     /// New items not yet offered to the AI assistant.
@@ -1310,6 +1316,7 @@ impl App {
             whisper: Default::default(),
             update: UpdateState::Latest,
             cep_install_rx: None,
+            auto_rules_preview: None,
             force_close: false,
             ai_hint: 0,
             title_bar_dark: None,
@@ -1561,6 +1568,7 @@ impl App {
     /// Opens `path` without saving the current library.
     fn switch_library(&mut self, path: PathBuf) {
         self.stop_library_jobs();
+        self.auto_rules_preview = None;
         self.lib = None;
         self.lib_lock = None;
         let (tx, rx) = std::sync::mpsc::channel();

@@ -536,6 +536,23 @@ impl App {
                 let _ = std::fs::create_dir_all(&dir);
                 let _ = open::that_detached(&dir);
             }
+            Action::PreviewAutoRules { selected_only } => {
+                let ids = selected_only.then(|| self.selected_ids());
+                if let Some(lib) = &self.lib {
+                    let plan = lib.preview_auto_rules(&self.config.auto_rules, ids.as_deref());
+                    self.auto_rules_preview = Some((selected_only, plan));
+                }
+            }
+            Action::ApplyAutoRules { selected_only } => {
+                let ids = selected_only.then(|| self.selected_ids());
+                let updated = self.lib.as_mut().map_or(0, |lib| lib.apply_auto_rules(&self.config.auto_rules, ids.as_deref()));
+                self.auto_rules_preview = None;
+                if updated > 0 {
+                    self.toast(t!("已依自動規則更新 {n} 個項目（可按 Ctrl+Z 復原）", n = updated));
+                } else {
+                    self.toast(t!("沒有需要更新的項目（可能都已套用過這些規則）"));
+                }
+            }
             Action::VolumeChanged => self.apply_volume(),
             Action::Undo => self.restore_items(false),
             Action::Redo => self.restore_items(true),

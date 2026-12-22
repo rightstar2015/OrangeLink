@@ -1,4 +1,5 @@
 mod organize;
+pub use organize::AutoRulesPlan;
 
 use crate::model::{new_id, now_ms, Folder, Item, LibraryMeta, SavedFilter, SmartFolder, WatchFolder};
 use anyhow::{Context, Result};

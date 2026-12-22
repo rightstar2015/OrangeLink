@@ -221,6 +221,7 @@ impl App {
         if !open {
             self.show_settings = false;
             self.chat_keywords_draft = None;
+            self.auto_rules_preview = None;
             self.config.save();
             if self.settings_apply_at.is_some() {
                 self.settings_apply_at = Some(self.now);
@@ -370,6 +371,7 @@ impl App {
                 }
                 if f.show(ui, t!("自動分類 匯入規則 自動標籤 資料夾 Shorts 音效 BGM")) {
                     group(ui, t!("自動分類與標籤規則（匯入／監看／網頁擷取時自動套用）"));
+                    let rules_before = c.auto_rules.clone();
                     let mut remove_rule = None;
                     for (ri, rule) in c.auto_rules.iter_mut().enumerate() {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
@@ -424,6 +426,51 @@ impl App {
                             c.auto_rules = crate::config::preset_auto_rules();
                         }
                     });
+                    if c.auto_rules != rules_before {
+                        self.auto_rules_preview = None;
+                    }
+                    if self.lib.is_some() && !c.auto_rules.is_empty() {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(t!("預覽全庫套用")).clicked() {
+                                out.then = Some(Action::PreviewAutoRules { selected_only: false });
+                            }
+                            if !self.selected.is_empty() && ui.button(t!("預覽目前選取（{n}）", n = self.selected.len())).clicked() {
+                                out.then = Some(Action::PreviewAutoRules { selected_only: true });
+                            }
+                        });
+                    }
+                    if let Some((selected_only, plan)) = self.auto_rules_preview.clone() {
+                        ui.add_space(4.0);
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            let scope = if selected_only {
+                                t!("預覽範圍：目前選取（共 {n} 個項目會變更）", n = plan.matched_items)
+                            } else {
+                                t!("預覽範圍：整個資源庫（共 {n} 個項目會變更）", n = plan.matched_items)
+                            };
+                            ui.label(RichText::new(scope).strong());
+                            if !plan.new_folders.is_empty() {
+                                ui.label(RichText::new(t!("將新增資料夾：{list}", list = plan.new_folders.join("、"))).small());
+                            }
+                            if !plan.folder_hits.is_empty() {
+                                let list = plan.folder_hits.iter().take(8).map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join("、");
+                                ui.label(RichText::new(t!("歸入資料夾：{list}", list)).small().weak());
+                            }
+                            if !plan.tag_hits.is_empty() {
+                                let list = plan.tag_hits.iter().take(8).map(|(k, n)| format!("{k} ({n})")).collect::<Vec<_>>().join("、");
+                                ui.label(RichText::new(t!("加上標籤：{list}", list)).small().weak());
+                            }
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.add_enabled(plan.matched_items > 0, egui::Button::new(t!("確認套用（可 Ctrl+Z 復原）"))).clicked() {
+                                    out.then = Some(Action::ApplyAutoRules { selected_only });
+                                }
+                                if ui.button(t!("關閉預覽")).clicked() {
+                                    self.auto_rules_preview = None;
+                                }
+                            });
+                        });
+                    }
                 }
                 if f.show(ui, t!("刪除 永久刪除 原始檔案 資源回收筒")) {
                     group(ui, t!("刪除"));

@@ -142,7 +142,7 @@ Previewing images and PDFs:
 | Wheel | Zoom (turns pages in a PDF; Ctrl + wheel zooms) |
 | Double-click | Switch between fit to window and 100% |
 | 0–5 | Rate the current asset |
-| Esc / Enter / Space | Close the preview |
+| Esc / Enter / Space | Close preview |
 
 Previewing video and audio:
 
@@ -163,7 +163,7 @@ Previewing video and audio:
 | Y / N | Keep / delete the selected clip, then go to the next (can be undone) |
 | Delete | With clips selected in the Clips tab, delete them (can be undone) |
 | 0–5 | Rate the current asset |
-| Esc | Close the preview |
+| Esc | Close preview |
 
 When jumping, a brief hint such as "+5s" appears in the center of the screen. When dragging the timeline, Media Foundation shows the frames as you pass them (if playing, it pauses first and resumes from where you release); FFmpeg only jumps after you release. When paused, jumping or stepping frame by frame also shows the frame at that position. In the clip list, ▶ plays up to the out point and then stops. If you check "Loop clips", it replays from the in point instead.
 

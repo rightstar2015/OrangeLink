@@ -13,12 +13,19 @@
 - **ASS 動態樣式字幕與聊天室彈幕疊加**：新增 4 款燒入字幕樣式模板（經典白字黑邊、半透明黑底膠囊、綜藝亮黃粗邊、清爽青白字）與即時預覽、一鍵「匯出 ASS 樣式字幕…」、以及直播聊天室彈幕（`.live_chat.json`）右上角半透明框 ASS 疊加燒錄與獨立匯出。
 - **動態 WebP / APNG、`.cube` 3D LUT 與置頂參考小窗**：支援動態 WebP 與 APNG 多影格播放、純 Rust `.cube` 1D/3D LUT Before/After 調色對照卡、SVG 尺寸自動解析，以及最多 8 張的 `📌 置頂參考小窗`（支援滾輪縮放、拖曳平移與亮度調整）。
 - **萬級素材快取快照與增量搜尋索引**：新增可拋棄式 `items-cache.json`（以 `metadata.json` `(mtime_ns, len)` 驗證）與 `revision` 增量 `SearchIndex`。
+- **NLE 時間軸區間 Marker 與字幕同步**：FCP7 XML 與 Premiere Pro CEP/JSX 支援依分數著色的區間 Marker，Premiere 同步將 `.srt` 匯入 `OrangeLink/Subtitles` 素材箱；DaVinci Resolve 輸出同時回傳 `.py` 自動匯入腳本（UI Toast 與 MCP `send_to_nle`）。
+- **自動整理規則全庫預覽與批次套用**：設定頁新增「預覽全庫套用／預覽目前選取」（Dry-Run 顯示將新建資料夾與命中統計）與單步可復原（Ctrl+Z）的批次套用。
+- **圖片檢視器即時 `.cube` LUT 預覽**：圖片工具列新增 `🎨 LUT` 下拉選單，於背景執行緒非破壞性預覽庫內 `.cube` LUT，並於檢視器資訊列顯示 LUT 標題與維度。
+- **瀏覽器擴充功能五語系支援**：新增 Chrome `_locales`（繁中／簡中／英／日／韓）並納入 CI `node --check` 語法檢查。
 
 ### 修正
 - 修復 Premiere CEP／JSX 多片段時間軸倒序插入、重入與 `no-project` 誤移檔問題，並統一 FCP7 XML `1000/1001` NTSC 精確幀率與 9:16 裁切。
 - 獨立 `Config::muted` 解耦靜音與音量滑桿並補齊存檔；統一 49+ 種危險副檔名黑名單與系統目錄防護。
 - 修復高更新率拖曳指令餓死畫面（BUG-03）、`Seek` 後 `Play`/`Rate` 競態（BUG-20）、時間軸懸停縮圖改為 rawvideo 直出並支援即時取消、`MfPlayer` 影格緩衝池回收，以及 Modal 對話框在 CJK 輸入法組字按 `Enter` 時失焦問題。
 - 補齊彩蛋文案五語國際化與統一 `FFmpeg` 大小寫。
+- 修復 CapCut／剪映草稿與 FCP7 XML 誤將小於畫布尺寸的素材解析度撐大問題；OBS 多音軌選擇同步連動單段與多段合併片段匯出。
+- 片段匯出彈幕改為背景執行緒串流讀取 `.live_chat.json` 與 RAII 暫存檔清理；`items-cache.json` 改為背景延遲寫入；一鍵安裝 Premiere CEP 移至背景執行、涵蓋 `CSXS.9..13` 並明確回報登錄檔寫入失敗。
+- 強化 `.cube` LUT 解析拒絕 `NaN`/`inf`、`SearchIndex` 改為基於異動紀錄的 O(1) 增量更新；`release.yml` 補齊 FFmpeg 安裝與 `ORANGELINK_REQUIRE_FFMPEG=1`；移除 UI／MCP 路徑裸 `.unwrap()`、補齊組織／匯出／動作單元測試，並抽離 `app/thumbs.rs`、`app/lifecycle.rs` 與 `LibraryTask` `lib_epoch` 跨庫防護。
 
 ## [0.5.0]
 

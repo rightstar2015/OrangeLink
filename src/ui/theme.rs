@@ -1235,9 +1235,16 @@ fn load_fonts(ctx: &egui::Context) {
         })
     };
     let hangul = ["malgun.ttf", "gulim.ttc"];
+    let chinese_fallback = ["msjh.ttc", "msyh.ttc"];
     let main = read(cjk_fonts(lang));
+    // Japanese and Korean system fonts omit many Traditional/Simplified Chinese
+    // characters found in user filenames; load a Chinese fallback before Hangul
+    // so Chinese names don't drop down to Malgun Gothic with mismatched baselines.
+    let zh_fallback = matches!(lang, crate::i18n::Lang::Ja | crate::i18n::Lang::Ko)
+        .then(|| read(&chinese_fallback))
+        .flatten();
     let korean = (lang != crate::i18n::Lang::Ko).then(|| read(&hangul)).flatten();
-    for (name, bytes) in [("cjk", main), ("hangul", korean)] {
+    for (name, bytes) in [("cjk", main), ("cjk_zh", zh_fallback), ("hangul", korean)] {
         let Some(bytes) = bytes else { continue };
         fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes));
         for family in [FontFamily::Proportional, FontFamily::Monospace] {
@@ -1255,9 +1262,10 @@ fn cjk_fonts(lang: crate::i18n::Lang) -> &'static [&'static str] {
     const LINUX: &str = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
     const MAC: &str = "/System/Library/Fonts/PingFang.ttc";
     match lang {
-        Lang::ZhTw | Lang::En => &["msjh.ttc", "msyh.ttc", "mingliu.ttc", "simsun.ttc", "YuGothM.ttc", "meiryo.ttc", MAC, LINUX],
-        Lang::ZhCn => &["msyh.ttc", "simsun.ttc", "msjh.ttc", "mingliu.ttc", "YuGothM.ttc", "meiryo.ttc", MAC, LINUX],
-        Lang::Ja => &["YuGothM.ttc", "meiryo.ttc", "msgothic.ttc", "msjh.ttc", "msyh.ttc", MAC, LINUX],
+        Lang::ZhTw | Lang::En => &["msjh.ttc", "msyh.ttc", "mingliu.ttc", "simsun.ttc", "meiryo.ttc", "YuGothM.ttc", MAC, LINUX],
+        Lang::ZhCn => &["msyh.ttc", "simsun.ttc", "msjh.ttc", "mingliu.ttc", "meiryo.ttc", "YuGothM.ttc", MAC, LINUX],
+        // Meiryo has clean baseline metrics in ab_glyph/egui on Windows, unlike YuGothM.ttc.
+        Lang::Ja => &["meiryo.ttc", "YuGothM.ttc", "msgothic.ttc", "msjh.ttc", "msyh.ttc", MAC, LINUX],
         Lang::Ko => &["malgun.ttf", "gulim.ttc", "msjh.ttc", "msyh.ttc", MAC, LINUX],
     }
 }
@@ -1357,7 +1365,7 @@ mod tests {
         use crate::i18n::Lang;
         assert_eq!(cjk_fonts(Lang::ZhTw)[0], "msjh.ttc");
         assert_eq!(cjk_fonts(Lang::ZhCn)[0], "msyh.ttc");
-        assert_eq!(cjk_fonts(Lang::Ja)[0], "YuGothM.ttc");
+        assert_eq!(cjk_fonts(Lang::Ja)[0], "meiryo.ttc");
         assert_eq!(cjk_fonts(Lang::Ko)[0], "malgun.ttf");
     }
 

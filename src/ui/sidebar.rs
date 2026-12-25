@@ -94,7 +94,15 @@ impl App {
             .frame(panel_outer_frame(&t, 6.0, 3.0))
             .show_separator_line(!t.bento_panels)
             .show(ctx, |ui| {
-                panel_frame(&t, false).show(ui, |ui| {
+                let rect = ui.available_rect_before_wrap();
+                ui.allocate_rect(rect, Sense::hover());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                let frame = panel_frame(&t, false);
+                let inner_w = (rect.width() - frame.inner_margin.sum().x).max(1.0);
+                frame.show(&mut child, |ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.set_min_height((rect.height() - frame.inner_margin.sum().y).max(1.0));
                 let Some(lib) = self.lib.as_ref() else { return };
                 ui.add_space(2.0);
                 // The library's name opens what can be done with the library, and

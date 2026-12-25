@@ -55,7 +55,8 @@ pub(super) fn tag_box(ui: &mut Ui, input: &mut String, pick: &mut Option<usize>,
             }
         });
     }
-    let r = ui.add(TextEdit::singleline(input).id(id).hint_text(hint).desired_width(f32::INFINITY).lock_focus(!suggestions.is_empty()));
+    let box_w = ui.available_width().max(80.0);
+    let r = ui.add(TextEdit::singleline(input).id(id).hint_text(hint).desired_width(box_w).lock_focus(!suggestions.is_empty()));
     if focus {
         r.request_focus();
         r.scroll_to_me(Some(Align::Center));
@@ -107,13 +108,15 @@ pub(super) fn tag_box(ui: &mut Ui, input: &mut String, pick: &mut Option<usize>,
 /// Soft bordered card container for each open inspector section.
 fn inspector_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {
     let t = tokens();
+    let card_inner_w = (ui.available_width() - 16.0).max(0.0);
     egui::Frame::none()
         .fill(t.bg_faint)
         .stroke(Stroke::new(1.0_f32, t.separator))
         .rounding(rounding())
         .inner_margin(egui::Margin::symmetric(8.0, 6.0))
         .show(ui, |ui| {
-            ui.set_width((ui.available_width()).max(0.0));
+            ui.set_width(card_inner_w);
+            ui.set_max_width(card_inner_w);
             add_contents(ui);
         });
 }
@@ -162,27 +165,40 @@ impl App {
             .frame(panel_outer_frame(&t, 3.0, 6.0))
             .show_separator_line(!t.bento_panels)
             .show(ctx, |ui| {
-                panel_frame(&t, false).show(ui, |ui| {
-                    // One item's actions stay at the bottom, however far its
-                    // sections scroll.
-                    if let (1, Some(id)) = (self.selected.len(), self.selected.iter().next().cloned()) {
-                        egui::TopBottomPanel::bottom("inspector-actions")
-                            .frame(egui::Frame::none().fill(t.bg_panel).inner_margin(egui::Margin::symmetric(2.0, 2.0)))
-                            .show_separator_line(true)
-                            .show_inside(ui, |ui| {
-                                ui.add_space(6.0);
-                                self.inspector_actions(ui, &id);
-                                ui.add_space(2.0);
-                            });
-                    }
-                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // Allocate the exact panel rect and render the Bento island in a child Ui
+                // so inner frames/scrollbars/wide fields never ratchet the resizable
+                // SidePanel wider when an item is selected.
+                let rect = ui.available_rect_before_wrap();
+                ui.allocate_rect(rect, Sense::hover());
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                let frame = panel_frame(&t, false);
+                let inner_w = (rect.width() - frame.inner_margin.sum().x).max(1.0);
+                frame.show(&mut child, |ui| {
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.set_min_height((rect.height() - frame.inner_margin.sum().y).max(1.0));
+                    // One item's actions stay pinned at the bottom.
+                    let single_id = (self.selected.len() == 1).then(|| self.selected.iter().next().cloned()).flatten();
+                    let actions_h = if single_id.is_some() { 40.0 } else { 0.0 };
+                    let scroll_h = (ui.available_height() - actions_h).max(80.0);
+                    ScrollArea::vertical()
+                        .max_width(inner_w)
+                        .max_height(scroll_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.set_max_width(inner_w);
+                            ui.add_space(4.0);
+                            match self.selected.len() {
+                                0 => self.inspector_empty(ui),
+                                1 => self.inspector_single(ui),
+                                _ => self.inspector_multi(ui),
+                            }
+                        });
+                    if let Some(id) = single_id {
+                        ui.separator();
                         ui.add_space(4.0);
-                        match self.selected.len() {
-                            0 => self.inspector_empty(ui),
-                            1 => self.inspector_single(ui),
-                            _ => self.inspector_multi(ui),
-                        }
-                    });
+                        self.inspector_actions(ui, &id);
+                    }
                 });
             });
     }
@@ -371,7 +387,8 @@ impl App {
                         ui.visuals_mut().extreme_bg_color = tokens().bg_elevated;
                         // An empty note takes one line, not three.
                         let rows = if note_draft.is_empty() { 1 } else { 3 };
-                        ui.add(TextEdit::multiline(&mut note_draft).desired_rows(rows).desired_width(f32::INFINITY)).changed()
+                        let note_w = ui.available_width().max(80.0);
+                        ui.add(TextEdit::multiline(&mut note_draft).desired_rows(rows).desired_width(note_w)).changed()
                     })
                     .inner;
                 if note_changed {
@@ -405,7 +422,9 @@ impl App {
         if field_names.is_empty() {
             ui.label(RichText::new(t!("例如：授權、客戶、拍攝地點")).small().weak());
         }
+        let fields_avail = ui.available_width();
         egui::Grid::new("fields").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+            let val_w = (fields_avail - 92.0).max(80.0);
             for name in &field_names {
                 let current = it.fields.get(name).cloned().unwrap_or_default();
                 let label = ui.add(egui::Label::new(RichText::new(name).small()).sense(Sense::click()));
@@ -429,7 +448,7 @@ impl App {
                     }
                 });
                 let mut value = it.fields.get(name).cloned().unwrap_or_default();
-                if ui.add(TextEdit::singleline(&mut value).desired_width(f32::INFINITY)).changed() {
+                if ui.add(TextEdit::singleline(&mut value).desired_width(val_w)).changed() {
                     snapshot(&mut before, it);
                     if value.trim().is_empty() {
                         it.fields.remove(name);
@@ -791,5 +810,61 @@ mod tests {
         let all: Vec<(String, usize)> = [("貓", 3), ("狗", 20), ("風景", 12), ("人像", 12)].iter().map(|(t, n)| (t.to_string(), *n)).collect();
         assert_eq!(super::popular_tags(&all, &["狗".into()], 2), vec!["人像", "風景"]);
         assert_eq!(super::popular_tags(&all, &[], 3), vec!["狗", "人像", "風景"]);
+    }
+
+    #[test]
+    fn selecting_an_item_does_not_grow_the_inspector_panel() {
+        use super::egui;
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
+        let dir = std::env::temp_dir().join(format!("orangelink-insp-{}", crate::model::new_id()));
+        let mut lib = crate::library::Library::create(&dir).unwrap();
+        lib.meta.fields.push("授權".into());
+        let item: crate::model::Item = serde_json::from_value(serde_json::json!({
+            "id": "v1",
+            "name": "逼瘋日 🎮 最後了吧？我不想再跳了啊啊啊啊啊 Ft.諾芙、玖璐、米婭",
+            "file_name": "v1.mp4",
+            "ext": "mp4",
+            "kind": "video",
+            "size": 11_000_000_000u64,
+            "width": 1920,
+            "height": 1080,
+            "added_at": 0,
+            "modified_at": 0,
+            "duration": 28_488.0,
+            "url": "https://www.youtube.com/watch?v=MIISBJ1qzec&list=PLveryLongQueryStringForTesting"
+        }))
+        .unwrap();
+        lib.items.insert("v1".into(), item);
+        app.lib = Some(lib);
+
+        let run_frame = |app: &mut crate::app::App| -> f32 {
+            let mut right_w = 0.0;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 900.0))),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.inspector(ctx);
+                right_w = 1400.0 - ctx.available_rect().max.x;
+                egui::CentralPanel::default().show(ctx, |_| {});
+            });
+            right_w
+        };
+
+        let mut empty_w = 0.0;
+        for _ in 0..5 {
+            empty_w = run_frame(&mut app);
+        }
+        app.selected.insert("v1".into());
+        let mut selected_w = 0.0;
+        for _ in 0..10 {
+            selected_w = run_frame(&mut app);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            (selected_w - empty_w).abs() <= 2.0,
+            "inspector width grew after selecting an item: empty={empty_w:.1}, selected={selected_w:.1}"
+        );
     }
 }

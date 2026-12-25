@@ -1,461 +1,13 @@
+mod auto_rules;
+mod storage;
+mod types;
+
+pub use auto_rules::{preset_auto_rules, AutoImportRule, AutoRuleMatch};
+pub use storage::load_problem;
+pub use types::*;
+
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-pub enum ThemeSetting {
-    #[default]
-    Dark,
-    Light,
-    System,
-}
-
-/// Visual style preset paired with `ThemeSetting` (Dark / Light / System).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum ThemePreset {
-    #[default]
-    ClassicOrange,
-    MujiWarm,
-    MatchaStudio,
-    MonochromePro,
-    MistBlue,
-}
-
-impl ThemePreset {
-    pub const ALL: [ThemePreset; 5] = [
-        ThemePreset::ClassicOrange,
-        ThemePreset::MujiWarm,
-        ThemePreset::MatchaStudio,
-        ThemePreset::MonochromePro,
-        ThemePreset::MistBlue,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ThemePreset::ClassicOrange => t!("經典橘色"),
-            ThemePreset::MujiWarm => t!("柔和無印風"),
-            ThemePreset::MatchaStudio => t!("靜謐抹茶"),
-            ThemePreset::MonochromePro => t!("專業暗房"),
-            ThemePreset::MistBlue => t!("晨霧藍"),
-        }
-    }
-
-    pub fn subtitle(self) -> &'static str {
-        match self {
-            ThemePreset::ClassicOrange => t!("中性灰底・品牌暖橘"),
-            ThemePreset::MujiWarm => t!("溫潤紙感・陶土原木"),
-            ThemePreset::MatchaStudio => t!("淡雅灰綠・護眼舒緩"),
-            ThemePreset::MonochromePro => t!("純淨灰階・零色偏"),
-            ThemePreset::MistBlue => t!("清爽霧藍・現代工具"),
-        }
-    }
-}
-
-/// Spacing and padding density for controls and panels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum UiDensity {
-    Compact,
-    #[default]
-    Standard,
-    Comfortable,
-}
-
-impl UiDensity {
-    pub const ALL: [UiDensity; 3] = [UiDensity::Compact, UiDensity::Standard, UiDensity::Comfortable];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            UiDensity::Compact => t!("緊湊"),
-            UiDensity::Standard => t!("標準"),
-            UiDensity::Comfortable => t!("寬鬆"),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, Default)]
-pub enum ViewMode {
-    #[default]
-    Grid,
-    /// Rows of equal height, images keep their aspect ratio.
-    Justified,
-    List,
-}
-
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
-pub enum ImportMode {
-    #[default]
-    Ask,
-    Copy,
-    Link,
-}
-
-/// Per-user app settings, stored in %APPDATA%\OrangeLink\config.json.
-/// A category of the settings window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SettingsPage {
-    #[default]
-    General,
-    ImportDelete,
-    Preview,
-    Highlights,
-    ExternalApps,
-    Extensions,
-    Integration,
-    Tools,
-    Advanced,
-    About,
-}
-
-impl SettingsPage {
-    pub const ALL: [SettingsPage; 10] = [
-        SettingsPage::General,
-        SettingsPage::ImportDelete,
-        SettingsPage::Preview,
-        SettingsPage::Highlights,
-        SettingsPage::ExternalApps,
-        SettingsPage::Extensions,
-        SettingsPage::Integration,
-        SettingsPage::Tools,
-        SettingsPage::Advanced,
-        SettingsPage::About,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SettingsPage::General => t!("一般"),
-            SettingsPage::ImportDelete => t!("匯入與刪除"),
-            SettingsPage::Preview => t!("預覽與播放"),
-            SettingsPage::Highlights => t!("直播精華"),
-            SettingsPage::ExternalApps => t!("外部程式"),
-            SettingsPage::Extensions => t!("擴充套件"),
-            SettingsPage::Integration => t!("整合"),
-            SettingsPage::Tools => t!("工具"),
-            SettingsPage::Advanced => t!("進階"),
-            SettingsPage::About => t!("關於"),
-        }
-    }
-}
-
-/// The order of the preview's clip list.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ClipSort {
-    #[default]
-    Start,
-    Name,
-    /// Highlight candidates' score, strongest first; others after, by time.
-    Score,
-}
-
-/// What plays video and audio in the viewer and hover previews.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PlayEngine {
-    /// Media Foundation, and FFmpeg for what it can't open.
-    #[default]
-    Auto,
-    MediaFoundation,
-    Ffmpeg,
-}
-
-impl PlayEngine {
-    pub const ALL: [PlayEngine; 3] = [PlayEngine::Auto, PlayEngine::MediaFoundation, PlayEngine::Ffmpeg];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            PlayEngine::Auto => t!("自動"),
-            PlayEngine::MediaFoundation => "Media Foundation",
-            PlayEngine::Ffmpeg => "FFmpeg",
-        }
-    }
-}
-
-/// The video encoder clip exports use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum VideoEncoder {
-    /// NVENC when FFmpeg has it and the card takes it, otherwise x264.
-    #[default]
-    Auto,
-    H264Nvenc,
-    HevcNvenc,
-    X264,
-}
-
-impl VideoEncoder {
-    pub const ALL: [VideoEncoder; 4] = [VideoEncoder::Auto, VideoEncoder::H264Nvenc, VideoEncoder::HevcNvenc, VideoEncoder::X264];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            VideoEncoder::Auto => t!("自動"),
-            VideoEncoder::H264Nvenc => t!("NVENC H.264（NVIDIA 顯卡）"),
-            VideoEncoder::HevcNvenc => t!("NVENC HEVC／H.265（NVIDIA 顯卡）"),
-            VideoEncoder::X264 => t!("x264（CPU）"),
-        }
-    }
-}
-
-/// What an export preset makes of a clip.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ExportShape {
-    /// Re-encoded at the source's frame.
-    #[default]
-    Original,
-    /// Cropped to 9:16 around the clip's crop centre (landscape video only).
-    Vertical,
-    /// Streams copied: fastest and lossless, but the start lands on a keyframe.
-    Copy,
-    /// The sound alone, as m4a.
-    AudioOnly,
-}
-
-impl ExportShape {
-    pub const ALL: [ExportShape; 4] = [ExportShape::Original, ExportShape::Vertical, ExportShape::Copy, ExportShape::AudioOnly];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ExportShape::Original => t!("原比例（重新編碼）"),
-            ExportShape::Vertical => t!("直式 9:16"),
-            ExportShape::Copy => t!("不重新編碼（最快）"),
-            ExportShape::AudioOnly => t!("只要音訊（m4a）"),
-        }
-    }
-}
-
-/// Visual template for burnt-in and exported ASS subtitles.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug, Default)]
-pub enum SubtitleStylePreset {
-    /// White text with crisp black outline (classic YouTube / Shorts).
-    #[default]
-    ClassicOutline,
-    /// White text inside a translucent dark pill box (`BorderStyle=3`).
-    BoxedPill,
-    /// Bright yellow bold text with thick dark outline (variety-show pop).
-    VarietyPop,
-    /// Clean cyan-tinted white text with dark navy outline.
-    CleanCyan,
-}
-
-impl SubtitleStylePreset {
-    pub const ALL: [SubtitleStylePreset; 4] = [
-        SubtitleStylePreset::ClassicOutline,
-        SubtitleStylePreset::BoxedPill,
-        SubtitleStylePreset::VarietyPop,
-        SubtitleStylePreset::CleanCyan,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            SubtitleStylePreset::ClassicOutline => t!("經典白字黑邊"),
-            SubtitleStylePreset::BoxedPill => t!("半透明黑底膠囊"),
-            SubtitleStylePreset::VarietyPop => t!("綜藝亮黃粗邊"),
-            SubtitleStylePreset::CleanCyan => t!("清爽青白字"),
-        }
-    }
-}
-
-/// A named way to export clips, picked from the clip menu.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ExportPreset {
-    pub name: String,
-    pub shape: ExportShape,
-    /// Vertical: scale to 1080×1920 (otherwise the crop keeps the source's pixels).
-    pub full_hd: bool,
-    /// Loudness normalised to -14 LUFS (YouTube's reference), when re-encoding.
-    pub loudnorm: bool,
-    /// Where the file goes; None is the library's `captures` folder.
-    pub folder: Option<PathBuf>,
-    /// Import the file into the library afterwards.
-    pub import: bool,
-    /// Burn the item's subtitles into the picture (video, re-encoded).
-    pub subtitles: bool,
-    /// Overlay live chat messages (`.live_chat.json`) as a translucent top-right ASS box.
-    #[serde(default)]
-    pub chat_overlay: bool,
-}
-
-impl Default for ExportPreset {
-    fn default() -> Self {
-        Self { name: t!("新的預設組").into(), shape: ExportShape::Original, full_hd: true, loudnorm: false, folder: None, import: true, subtitles: false, chat_overlay: false }
-    }
-}
-
-/// The preset the one-press export button uses: the last one used (by name)
-/// if it is still there and fits (no 9:16 for audio), else the first that fits.
-pub fn last_preset_index(presets: &[ExportPreset], last: Option<&str>, video: bool) -> Option<usize> {
-    let fits = |p: &ExportPreset| video || p.shape != ExportShape::Vertical;
-    last.and_then(|name| presets.iter().position(|p| p.name == name && fits(p))).or_else(|| presets.iter().position(fits))
-}
-
-pub fn default_export_presets() -> Vec<ExportPreset> {
-    vec![
-        ExportPreset { name: t!("原比例").into(), ..Default::default() },
-        ExportPreset { name: t!("Shorts（1080×1920、-14 LUFS）").into(), shape: ExportShape::Vertical, loudnorm: true, ..Default::default() },
-        ExportPreset { name: t!("Shorts 含字幕").into(), shape: ExportShape::Vertical, loudnorm: true, subtitles: true, ..Default::default() },
-        ExportPreset { name: t!("快速剪下（不重新編碼）").into(), shape: ExportShape::Copy, ..Default::default() },
-        ExportPreset { name: t!("只要音訊").into(), shape: ExportShape::AudioOnly, ..Default::default() },
-    ]
-}
-
-/// Condition kind for automatic tagging and folder routing on import.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum AutoRuleMatch {
-    /// Portrait / 9:16 images or videos (`height > width`).
-    #[default]
-    VerticalMedia,
-    /// Landscape / 16:9 images or videos (`width > height`).
-    LandscapeMedia,
-    /// Short audio effects (`kind == Audio` and `duration < threshold_secs`).
-    ShortAudioSfx,
-    /// Longer music / BGM (`kind == Audio` and `duration >= threshold_secs`).
-    LongAudioBgm,
-    /// Source URL contains a domain/substring (case-insensitive, e.g. `pixiv`, `x.com`).
-    UrlDomain,
-    /// Item name or filename contains a keyword (case-insensitive).
-    NameContains,
-    /// Extension matches one of comma-separated values (e.g. `ttf,otf,ttc` or `cube`).
-    ExtensionIs,
-}
-
-impl AutoRuleMatch {
-    pub const ALL: [AutoRuleMatch; 7] = [
-        AutoRuleMatch::VerticalMedia,
-        AutoRuleMatch::LandscapeMedia,
-        AutoRuleMatch::ShortAudioSfx,
-        AutoRuleMatch::LongAudioBgm,
-        AutoRuleMatch::UrlDomain,
-        AutoRuleMatch::NameContains,
-        AutoRuleMatch::ExtensionIs,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            AutoRuleMatch::VerticalMedia => t!("直式畫面（9:16／高 > 寬）"),
-            AutoRuleMatch::LandscapeMedia => t!("橫式畫面（寬 > 高）"),
-            AutoRuleMatch::ShortAudioSfx => t!("短音效（長度小於秒數）"),
-            AutoRuleMatch::LongAudioBgm => t!("長音訊／BGM（長度大於等於秒數）"),
-            AutoRuleMatch::UrlDomain => t!("來源網址包含"),
-            AutoRuleMatch::NameContains => t!("檔案名稱包含"),
-            AutoRuleMatch::ExtensionIs => t!("副檔名符合（逗號分隔）"),
-        }
-    }
-
-    pub fn uses_seconds(self) -> bool {
-        matches!(self, AutoRuleMatch::ShortAudioSfx | AutoRuleMatch::LongAudioBgm)
-    }
-
-    pub fn uses_pattern(self) -> bool {
-        matches!(self, AutoRuleMatch::UrlDomain | AutoRuleMatch::NameContains | AutoRuleMatch::ExtensionIs)
-    }
-}
-
-/// User-configurable rule applied automatically when items enter the library.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AutoImportRule {
-    pub enabled: bool,
-    pub condition: AutoRuleMatch,
-    pub pattern: String,
-    pub threshold_secs: f32,
-    /// Optional target library folder name (matched case-insensitively or created).
-    pub folder_name: String,
-    /// Comma / `、` separated tags to attach automatically.
-    pub tags_text: String,
-}
-
-impl Default for AutoImportRule {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            condition: AutoRuleMatch::VerticalMedia,
-            pattern: String::new(),
-            threshold_secs: 15.0,
-            folder_name: String::new(),
-            tags_text: "Shorts".into(),
-        }
-    }
-}
-
-impl AutoImportRule {
-    pub fn parsed_tags(&self) -> Vec<String> {
-        self.tags_text
-            .split([',', '，', '、'])
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string)
-            .collect()
-    }
-
-    pub fn matches(&self, it: &crate::model::Item) -> bool {
-        if !self.enabled {
-            return false;
-        }
-        match self.condition {
-            AutoRuleMatch::VerticalMedia => it.width > 0 && it.height > it.width,
-            AutoRuleMatch::LandscapeMedia => it.height > 0 && it.width > it.height,
-            AutoRuleMatch::ShortAudioSfx => {
-                it.kind == crate::model::MediaKind::Audio
-                    && it.duration.is_some_and(|d| d > 0.0 && d < self.threshold_secs.max(0.5) as f64)
-            }
-            AutoRuleMatch::LongAudioBgm => {
-                it.kind == crate::model::MediaKind::Audio
-                    && it.duration.is_some_and(|d| d >= self.threshold_secs.max(1.0) as f64)
-            }
-            AutoRuleMatch::UrlDomain => {
-                let needle = self.pattern.trim().to_lowercase();
-                !needle.is_empty() && it.url.to_lowercase().contains(&needle)
-            }
-            AutoRuleMatch::NameContains => {
-                let needle = self.pattern.trim().to_lowercase();
-                !needle.is_empty()
-                    && (it.name.to_lowercase().contains(&needle) || it.file_name.to_lowercase().contains(&needle))
-            }
-            AutoRuleMatch::ExtensionIs => {
-                let item_ext = it.ext.trim().trim_start_matches('.').to_ascii_lowercase();
-                !item_ext.is_empty()
-                    && self
-                        .pattern
-                        .split([',', '，', '、', ' '])
-                        .map(|e| e.trim().trim_start_matches('.').to_ascii_lowercase())
-                        .any(|e| !e.is_empty() && e == item_ext)
-            }
-        }
-    }
-}
-
-pub fn preset_auto_rules() -> Vec<AutoImportRule> {
-    vec![
-        AutoImportRule {
-            enabled: true,
-            condition: AutoRuleMatch::VerticalMedia,
-            pattern: String::new(),
-            threshold_secs: 15.0,
-            folder_name: String::new(),
-            tags_text: "Shorts".into(),
-        },
-        AutoImportRule {
-            enabled: true,
-            condition: AutoRuleMatch::ShortAudioSfx,
-            pattern: String::new(),
-            threshold_secs: 15.0,
-            folder_name: t!("音效").into(),
-            tags_text: t!("音效").into(),
-        },
-        AutoImportRule {
-            enabled: true,
-            condition: AutoRuleMatch::LongAudioBgm,
-            pattern: String::new(),
-            threshold_secs: 45.0,
-            folder_name: "BGM".into(),
-            tags_text: "BGM".into(),
-        },
-        AutoImportRule {
-            enabled: true,
-            condition: AutoRuleMatch::ExtensionIs,
-            pattern: "cube,3dl".into(),
-            threshold_secs: 15.0,
-            folder_name: "LUT".into(),
-            tags_text: "LUT".into(),
-        },
-    ]
-}
 
 /// Smallest and largest thumbnail, for the slider and Ctrl+wheel.
 pub const THUMB_SIZES: std::ops::RangeInclusive<f32> = 90.0..=420.0;
@@ -638,18 +190,6 @@ pub struct Config {
     pub unread_file: bool,
 }
 
-/// Main window placement in logical points; `x`/`y` is the outer (frame) corner,
-/// `w`/`h` the inner size. `ppp` is the scale it was saved at.
-#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct WindowGeom {
-    pub x: f32,
-    pub y: f32,
-    pub w: f32,
-    pub h: f32,
-    pub maximized: bool,
-    pub ppp: f32,
-}
-
 impl Config {
     /// Puts the settings of one category back to their defaults. Tokens, the
     /// library list and window placement are left alone.
@@ -739,51 +279,10 @@ impl Config {
     }
 }
 
-impl WindowGeom {
-    /// True when the title bar would land on a connected monitor, so a window
-    /// last closed on an unplugged screen doesn't open off-screen.
-    pub fn on_screen(&self) -> bool {
-        #[cfg(windows)]
-        {
-            use windows::Win32::{
-                Foundation::POINT,
-                Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONULL},
-            };
-            let pt = POINT { x: ((self.x + 80.0) * self.ppp) as i32, y: ((self.y + 12.0) * self.ppp) as i32 };
-            #[allow(unsafe_code)]
-            // SAFETY: takes a point by value and only returns a handle; nothing is borrowed.
-            let monitor = unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONULL) };
-            !monitor.is_invalid()
-        }
-        #[cfg(not(windows))]
-        true
-    }
-}
-
-/// An extension the user added: its folder, the manifest they trusted, its options.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ExtensionEntry {
-    pub dir: PathBuf,
-    /// SHA-256 of the manifest the user trusted; None until they do. A manifest
-    /// that differs from it does not run.
-    pub trusted: Option<String>,
-    /// Off: kept, but not offered in the menus.
-    pub enabled: bool,
-    /// Option values the user picked, by `action.option`.
-    pub options: std::collections::BTreeMap<String, bool>,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct ExternalApp {
-    pub name: String,
-    pub path: PathBuf,
-}
-
 impl Default for Config {
     fn default() -> Self {
         Self {
-            config_version: CONFIG_VERSION,
+            config_version: storage::CONFIG_VERSION,
             last_library: None,
             recent: Vec::new(),
             thumb_size: 180.0,
@@ -874,128 +373,7 @@ impl Default for Config {
     }
 }
 
-/// Copies an unreadable config to `config.broken.json` (or a numbered name when that
-/// already holds something else). The same bytes already kept aren't copied again.
-fn keep_broken(path: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let dir = path.parent()?;
-    for n in 0..100 {
-        let name = if n == 0 { "config.broken.json".to_string() } else { format!("config.broken-{n}.json") };
-        let p = dir.join(name);
-        match std::fs::read(&p) {
-            Ok(old) if old == bytes => return Some(p),
-            Ok(_) => continue,
-            Err(_) => return std::fs::write(&p, bytes).ok().map(|_| p),
-        }
-    }
-    None
-}
-
-fn config_path() -> Option<PathBuf> {
-    // Tests never read or write the user's real config (an App dropped in a
-    // test saves its config); they use save_to and load_from with a path.
-    if cfg!(test) {
-        return None;
-    }
-    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("OrangeLink").join("config.json"))
-}
-
-const CONFIG_VERSION: u32 = 4;
-
-/// Why the config file couldn't be read this run, and where the original was kept.
-static LOAD_PROBLEM: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-
-/// Set when config.json existed but couldn't be read; the app says so once.
-pub fn load_problem() -> Option<&'static str> {
-    LOAD_PROBLEM.get().map(String::as_str)
-}
-
 impl Config {
-    pub fn load() -> Self {
-        let Some(path) = config_path() else { return Self::loaded(Self::default()) };
-        let (config, problem) = Self::load_from(&path);
-        if let Some(p) = problem {
-            crate::log::error("config", &p);
-            let _ = LOAD_PROBLEM.set(p);
-        }
-        config
-    }
-
-    /// No file is a first start. A file that doesn't parse (damaged, or written by a
-    /// newer version) is copied aside before the defaults are used, since the next
-    /// save would replace it: its tokens, libraries and presets stay recoverable.
-    fn load_from(path: &Path) -> (Self, Option<String>) {
-        let bytes = match std::fs::read(path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Self::loaded(Self::default()), None),
-            Err(e) => {
-                let config = Self { unread_file: true, ..Self::loaded(Self::default()) };
-                return (config, Some(t!("無法讀取設定檔 {n}：{e}，這次使用預設值；原檔在能讀取並另存一份之前不會被覆蓋", n = path.display(), e)));
-            }
-        };
-        match serde_json::from_slice::<Self>(bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes)) {
-            Ok(c) => (Self::loaded(c), None),
-            Err(e) => {
-                let kept = keep_broken(path, &bytes);
-                let kept = kept.map_or_else(|| t!("（備份原檔失敗）").to_string(), |k| t!("原檔已保留為 {path}", path = k.display()));
-                (Self::loaded(Self::default()), Some(t!("設定檔格式錯誤（{e}），改用預設設定；{kept}", e, kept)))
-            }
-        }
-    }
-
-    fn loaded(mut config: Self) -> Self {
-        config.migrate();
-        config
-    }
-
-    fn migrate(&mut self) {
-        if self.config_version < 2 {
-            // v1 shipped with "delete linked originals" on by default; v2 keeps originals.
-            self.delete_linked_originals = false;
-        }
-        if self.config_version < 3 {
-            // v3 added in-app playback, so double-click previews media by default.
-            self.media_dblclick_external = false;
-        }
-        if self.config_version < 4 {
-            // v4 added interface languages. Earlier installs were in Traditional
-            // Chinese and stay in it; a new install follows Windows.
-            self.language.get_or_insert(crate::i18n::Lang::ZhTw);
-        }
-        self.config_version = CONFIG_VERSION;
-    }
-
-    pub fn save(&mut self) {
-        if let Some(path) = config_path() {
-            let _ = self.save_to(&path);
-        }
-    }
-
-    /// Through a temp file, so a crash or power cut never leaves a half-written
-    /// config; and not at all when nothing changed (every start saves). Returns
-    /// whether it wrote.
-    ///
-    /// A file that couldn't be read at start holds settings this run never saw:
-    /// it is copied aside first, and while it still can't be read it isn't
-    /// replaced at all.
-    fn save_to(&mut self, path: &Path) -> anyhow::Result<bool> {
-        if self.unread_file {
-            match std::fs::read(path) {
-                Ok(bytes) => {
-                    if keep_broken(path, &bytes).is_none() {
-                        return Ok(false);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(_) => return Ok(false),
-            }
-            self.unread_file = false;
-        }
-        if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)?;
-        }
-        crate::library::write_json_if_changed(path, self)
-    }
-
     pub fn remember(&mut self, lib: &Path) {
         self.last_library = Some(lib.to_path_buf());
         self.recent.retain(|p| p != lib);
@@ -1112,7 +490,7 @@ mod tests {
 
         let (c, problem) = Config::load_from(&path);
         assert!(problem.is_none(), "no file is a first start");
-        assert_eq!(c.config_version, CONFIG_VERSION);
+        assert_eq!(c.config_version, storage::CONFIG_VERSION);
 
         std::fs::write(&path, b"{\"mcp_token\": \"abc\", \"recent\": [").unwrap();
         let (c, problem) = Config::load_from(&path);
@@ -1182,5 +560,32 @@ mod tests {
         assert!(old.show_card_overlays, "old configs keep thumbnail overlays enabled by default");
         let clean: Config = serde_json::from_str(r#"{"show_card_overlays":false}"#).unwrap();
         assert!(!clean.show_card_overlays);
+    }
+
+    #[test]
+    fn v1_config_migrates_safely_through_all_versions() {
+        use crate::i18n::Lang;
+        let old: Config = serde_json::from_str(r#"{"config_version": 1, "delete_linked_originals": true, "media_dblclick_external": true}"#).unwrap();
+        let migrated = Config::loaded(old);
+        assert_eq!(migrated.config_version, storage::CONFIG_VERSION);
+        assert!(!migrated.delete_linked_originals);
+        assert!(!migrated.media_dblclick_external);
+        assert_eq!(migrated.language, Some(Lang::ZhTw));
+    }
+
+    #[test]
+    fn utf8_bom_config_loads_without_marking_broken() {
+        let dir = std::env::temp_dir().join(format!("orangelink-config-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(br#"{"config_version": 4, "webclip_port": 50009}"#);
+        std::fs::write(&path, &bytes).unwrap();
+
+        let (c, problem) = Config::load_from(&path);
+        assert!(problem.is_none());
+        assert_eq!(c.webclip_port, 50009);
+        assert!(!dir.join("config.broken.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -220,30 +220,6 @@ impl App {
 
     pub(super) fn toolbar_left(&mut self, ui: &mut Ui, ctx: &egui::Context, one_row: bool) -> Option<f32> {
         let start = ui.cursor().min;
-        if ui.add_enabled(self.history.can_go_back(), egui::Button::new("←").frame(false)).on_hover_text(t!("上一個檢視（Alt + ←、滑鼠側鍵）")).clicked() {
-            self.act(Action::NavBack);
-        }
-        if ui.add_enabled(self.history.can_go_forward(), egui::Button::new("→").frame(false)).on_hover_text(t!("下一個檢視（Alt + →）")).clicked() {
-            self.act(Action::NavForward);
-        }
-        ui.separator();
-        if ui
-            .add_enabled(self.can_undo(), egui::Button::new("↩").frame(false))
-            .on_hover_text(self.undo_tip())
-            .on_disabled_hover_text(t!("沒有可以復原的操作（Ctrl+Z）"))
-            .clicked()
-        {
-            self.act(Action::Undo);
-        }
-        if ui
-            .add_enabled(self.can_redo(), egui::Button::new("↪").frame(false))
-            .on_hover_text(self.redo_tip())
-            .on_disabled_hover_text(t!("沒有可以重做的操作（Ctrl+Y）"))
-            .clicked()
-        {
-            self.act(Action::Redo);
-        }
-        ui.separator();
         // Primary action styling for Import so it stands out from secondary controls.
         let t = tokens();
         ui.scope(|ui| {
@@ -271,6 +247,34 @@ impl App {
                 ui.label(RichText::new(t!("也可以直接把檔案拖進視窗")).small().weak());
             });
         });
+
+        // Undo / Redo sits in its own framed group beside Import, clearly separated
+        // from view-history Back/Forward in the sidebar header.
+        egui::Frame::none()
+            .fill(t.bg_elevated)
+            .stroke(Stroke::new(1.0_f32, t.separator))
+            .rounding(t.rounding)
+            .inner_margin(egui::Margin::symmetric(4.0, 1.0))
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if ui
+                    .add_enabled(self.can_undo(), egui::Button::new("↩").frame(false))
+                    .on_hover_text(self.undo_tip())
+                    .on_disabled_hover_text(t!("沒有可以復原的操作（Ctrl+Z）"))
+                    .clicked()
+                {
+                    self.act(Action::Undo);
+                }
+                if ui
+                    .add_enabled(self.can_redo(), egui::Button::new("↪").frame(false))
+                    .on_hover_text(self.redo_tip())
+                    .on_disabled_hover_text(t!("沒有可以重做的操作（Ctrl+Y）"))
+                    .clicked()
+                {
+                    self.act(Action::Redo);
+                }
+            });
+        ui.separator();
 
         let search_w = self.search_box_width(ui.available_width(), one_row);
         let search = ui

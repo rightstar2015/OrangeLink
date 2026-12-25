@@ -60,8 +60,13 @@ struct PageOut {
     then: Option<Action>,
     /// Run the tools check (first look at the page, or 重新檢查).
     check_tools: bool,
-    /// Theme preset currently hovered in the preview card grid.
-    hovered_preset: Option<ThemePreset>,
+    /// Theme currently hovered in the preview card grid.
+    hovered_theme: Option<ThemeSelection>,
+    /// Custom JSON theme actions triggered from the Appearance page.
+    import_theme: bool,
+    export_theme: bool,
+    open_themes_dir: bool,
+    reload_themes: bool,
 }
 
 fn group(ui: &mut Ui, title: &str) {
@@ -111,7 +116,7 @@ impl App {
         }
         let mut open = true;
         let before = self.config.clone();
-        let prev_preview = self.theme_preview;
+        let prev_preview = self.theme_preview.clone();
         let mut out = PageOut::default();
         let center = ctx.screen_rect().center();
         egui::Window::new(t!("設定"))
@@ -196,13 +201,80 @@ impl App {
                 self.toast(t!("該資料夾裡沒有 ffmpeg.exe"));
             }
         }
-        self.theme_preview = if open { out.hovered_preset } else { None };
+        if out.open_themes_dir {
+            if let Some(dir) = crate::config::themes_dir() {
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    self.toast_error(t!("無法建立主題資料夾：{e}", e));
+                } else {
+                    let _ = open::that_detached(dir);
+                }
+            }
+        }
+        if out.reload_themes {
+            self.reload_custom_themes();
+            self.apply_settings(ctx);
+            self.toast(t!("已重新載入 {n} 個自訂主題", n = self.custom_themes.len()));
+        }
+        if out.import_theme {
+            if let Some(src) = rfd::FileDialog::new().add_filter("OrangeLink Theme", &["json"]).pick_file() {
+                if let Some(dir) = crate::config::themes_dir() {
+                    match import_theme_file_to(&src, &dir) {
+                        Ok(loaded) => {
+                            let name = loaded.name.clone();
+                            let id = loaded.id.clone();
+                            self.reload_custom_themes();
+                            self.config.custom_theme_id = Some(id);
+                            self.apply_settings(ctx);
+                            self.config.save();
+                            self.toast(t!("已匯入並套用主題「{name}」", name));
+                        }
+                        Err(e) => self.toast_error(t!("無法匯入主題檔：{e}", e)),
+                    }
+                }
+            }
+        }
+        if out.export_theme {
+            let sel = self.effective_theme_selection();
+            let (default_id, default_name, default_sub) = match &sel {
+                ThemeSelection::BuiltIn(p) => (
+                    sanitize_theme_id(&format!("{p:?}")),
+                    format!("{} (Custom)", p.label()),
+                    Some(p.subtitle().to_string()),
+                ),
+                ThemeSelection::Custom(id) => self
+                    .custom_themes
+                    .iter()
+                    .find(|t| t.id == *id)
+                    .map(|t| (t.id.clone(), t.name.clone(), Some(t.subtitle.clone())))
+                    .unwrap_or_else(|| (id.clone(), id.clone(), None)),
+            };
+            if let Some(dest) = rfd::FileDialog::new()
+                .add_filter("OrangeLink Theme", &["json"])
+                .set_file_name(format!("{default_id}.json"))
+                .save_file()
+            {
+                let (dark_tok, light_tok) = resolve_selection_tokens(
+                    &sel,
+                    &self.custom_themes,
+                    self.config.theme_preset,
+                    self.config.accent_override,
+                );
+                let stem_id = dest.file_stem().and_then(|s| s.to_str()).map(sanitize_theme_id).filter(|s| !s.is_empty()).unwrap_or(default_id);
+                let spec = ThemeSpec::from_tokens_pair(stem_id, default_name, default_sub, self.config.theme_preset, dark_tok, light_tok);
+                match save_theme_spec_atomic(&dest, &spec) {
+                    Ok(()) => self.toast(t!("已匯出主題到 {path}", path = dest.display())),
+                    Err(e) => self.toast_error(t!("匯出主題失敗：{e}", e)),
+                }
+            }
+        }
+        self.theme_preview = if open { out.hovered_theme } else { None };
         let c = &self.config;
         if c.volume != before.volume {
             self.act(Action::VolumeChanged);
         }
         if c.theme != before.theme
             || c.theme_preset != before.theme_preset
+            || c.custom_theme_id != before.custom_theme_id
             || c.accent_override != before.accent_override
             || c.ui_density != before.ui_density
             || self.theme_preview != prev_preview
@@ -251,7 +323,20 @@ impl App {
                         });
                     });
                 }
-                if f.show(ui, t!("主題 深色 淺色 跟隨系統 風格 無印 抹茶 橘色 暗房 藍")) {
+                if f.show(ui, t!("平滑捲動 滾輪")) {
+                    ui.horizontal(|ui| {
+                        ui.label(t!("平滑捲動"));
+                        ui.add(egui::Slider::new(&mut c.scroll_smoothness, 0..=100).custom_formatter(|v, _| if v == 0.0 { t!("關閉").into() } else { format!("{v:.0}") }));
+                    });
+                    ui.label(RichText::new(t!("滾輪捲動縮圖時滑過去的時間；0 為一格一格捲動")).small().weak());
+                }
+                if f.show(ui, t!("拖出視窗 premiere 檔案總管 拖曳")) {
+                    ui.checkbox(&mut c.drag_out, t!("允許把縮圖拖出視窗，放到 Premiere、檔案總管等其他程式"));
+                }
+            }
+            SettingsPage::Appearance => {
+                let is_light = !ui.visuals().dark_mode;
+                if f.show(ui, t!("主題 深色 淺色 跟隨系統 風格 便當盒 無印 抹茶 橘色 暗房 藍")) {
                     ui.horizontal(|ui| {
                         ui.label(t!("明暗模式"));
                         ui.selectable_value(&mut c.theme, ThemeSetting::Dark, t!("深色"));
@@ -260,28 +345,77 @@ impl App {
                     });
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        ui.label(t!("風格主題"));
+                        ui.label(RichText::new(t!("官方精選主題")).strong());
                         ui.label(RichText::new(t!("滑鼠移到卡片可即時預覽，點擊套用")).small().weak());
                     });
                     ui.add_space(4.0);
-                    let is_light = !ui.visuals().dark_mode;
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         for preset in ThemePreset::ALL {
-                            let selected = c.theme_preset == preset;
-                            let resp = theme_preview_card(ui, preset, is_light, selected);
+                            let selected = c.custom_theme_id.is_none() && c.theme_preset == preset;
+                            let pt = preset_tokens(preset, is_light);
+                            let resp = theme_preview_card(ui, preset.label(), preset.subtitle(), pt, selected);
                             if resp.hovered() {
-                                out.hovered_preset = Some(preset);
+                                out.hovered_theme = Some(ThemeSelection::BuiltIn(preset));
                             }
                             if resp.clicked() {
                                 c.theme_preset = preset;
+                                c.custom_theme_id = None;
                             }
                         }
                     });
+                }
+                if f.show(ui, t!("自訂主題 JSON 匯入 匯出 主題資料夾")) {
+                    group(ui, t!("自訂主題（JSON）"));
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(t!("匯入主題 (.json)…")).clicked() {
+                            out.import_theme = true;
+                        }
+                        if ui.button(t!("匯出目前主題 (.json)…")).clicked() {
+                            out.export_theme = true;
+                        }
+                        if ui.button(t!("開啟主題資料夾")).clicked() {
+                            out.open_themes_dir = true;
+                        }
+                        if ui.button(t!("重新載入")).clicked() {
+                            out.reload_themes = true;
+                        }
+                    });
+                    if self.custom_themes.is_empty() {
+                        ui.label(RichText::new(t!("尚未載入自訂主題。可先匯出目前主題為 JSON 修改配色與浮島樣式，再匯入或放進主題資料夾。")).small().weak());
+                    } else {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                            for ct in &self.custom_themes {
+                                let selected = c.custom_theme_id.as_deref() == Some(ct.id.as_str());
+                                let pt = if is_light { &ct.light } else { &ct.dark };
+                                let resp = theme_preview_card(ui, &ct.name, &ct.subtitle, pt, selected)
+                                    .on_hover_text(ct.path.display().to_string());
+                                if resp.hovered() {
+                                    out.hovered_theme = Some(ThemeSelection::Custom(ct.id.clone()));
+                                }
+                                if resp.clicked() {
+                                    c.custom_theme_id = Some(ct.id.clone());
+                                }
+                            }
+                        });
+                    }
+                }
+                if f.show(ui, t!("強調色 色彩 自訂顏色")) {
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
                         ui.label(t!("強調色"));
-                        let base_accent = preset_tokens(c.theme_preset, is_light).accent;
+                        let base_tok = if let Some(id) = &c.custom_theme_id {
+                            self.custom_themes
+                                .iter()
+                                .find(|t| t.id == *id)
+                                .map(|t| if is_light { t.light } else { t.dark })
+                                .unwrap_or_else(|| *preset_tokens(c.theme_preset, is_light))
+                        } else {
+                            *preset_tokens(c.theme_preset, is_light)
+                        };
+                        let base_accent = base_tok.accent;
                         let mut rgb = c.accent_override.unwrap_or([base_accent.r(), base_accent.g(), base_accent.b()]);
                         if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
                             c.accent_override = Some(rgb);
@@ -321,16 +455,6 @@ impl App {
                             }
                         }
                     });
-                }
-                if f.show(ui, t!("平滑捲動 滾輪")) {
-                    ui.horizontal(|ui| {
-                        ui.label(t!("平滑捲動"));
-                        ui.add(egui::Slider::new(&mut c.scroll_smoothness, 0..=100).custom_formatter(|v, _| if v == 0.0 { t!("關閉").into() } else { format!("{v:.0}") }));
-                    });
-                    ui.label(RichText::new(t!("滾輪捲動縮圖時滑過去的時間；0 為一格一格捲動")).small().weak());
-                }
-                if f.show(ui, t!("拖出視窗 premiere 檔案總管 拖曳")) {
-                    ui.checkbox(&mut c.drag_out, t!("允許把縮圖拖出視窗，放到 Premiere、檔案總管等其他程式"));
                 }
             }
             SettingsPage::ImportDelete => {
@@ -1222,17 +1346,16 @@ fn export_presets_ui(ui: &mut Ui, presets: &mut Vec<crate::config::ExportPreset>
     }
 }
 
-/// Interactive visual preview card for a theme preset (mini UI mockup + palette dots).
-fn theme_preview_card(ui: &mut Ui, preset: ThemePreset, light: bool, selected: bool) -> egui::Response {
+/// Interactive visual preview card for a theme (mini UI mockup + palette dots).
+fn theme_preview_card(ui: &mut Ui, name: &str, subtitle: &str, pt: &Tokens, selected: bool) -> egui::Response {
     let size = vec2(166.0, 96.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     if !ui.is_rect_visible(rect) {
         return resp;
     }
-    let pt = preset_tokens(preset, light);
     let cur = tokens();
     let painter = ui.painter();
-    let card_r = pt.rounding.clamp(4.0, 8.0);
+    let card_r = pt.rounding.clamp(4.0, 9.0);
 
     // Card surface & selection/hover border.
     painter.rect_filled(rect, card_r, cur.bg_elevated);
@@ -1245,54 +1368,78 @@ fn theme_preview_card(ui: &mut Ui, preset: ThemePreset, light: bool, selected: b
     };
     painter.rect_stroke(rect, card_r, border);
 
-    // Upper miniature UI mockup showing the preset's own tokens.
+    // Upper miniature UI mockup showing the theme's own tokens (including Bento islands).
     let preview = Rect::from_min_max(rect.min + vec2(5.0, 5.0), pos2(rect.max.x - 5.0, rect.min.y + 58.0));
     let inner_r = (pt.rounding - 1.0).max(2.0);
-    painter.rect_filled(preview, inner_r, pt.bg_panel);
+    painter.rect_filled(preview, inner_r, if pt.bento_panels { pt.bg_sunken } else { pt.bg_panel });
     painter.rect_stroke(preview, inner_r, Stroke::new(1.0_f32, pt.separator));
 
     // Mini top toolbar.
     let bar = Rect::from_min_max(preview.min, pos2(preview.max.x, preview.min.y + 13.0));
     painter.rect_filled(bar, inner_r, pt.bg_elevated);
     painter.line_segment([pos2(bar.min.x, bar.max.y), pos2(bar.max.x, bar.max.y)], Stroke::new(1.0_f32, pt.separator));
-    // Search box + accent pill inside mini toolbar.
     let search = Rect::from_min_size(bar.min + vec2(6.0, 3.0), vec2(54.0, 7.0));
     painter.rect_filled(search, 2.0, pt.bg_sunken);
     let pill = Rect::from_min_size(pos2(bar.max.x - 24.0, bar.min.y + 3.0), vec2(18.0, 7.0));
     painter.rect_filled(pill, 3.0, pt.accent);
 
-    // Mini left sidebar.
-    let side = Rect::from_min_max(pos2(preview.min.x, bar.max.y), pos2(preview.min.x + 38.0, preview.max.y));
-    painter.rect_filled(side, 0.0, pt.bg_faint);
-    painter.line_segment([pos2(side.max.x, side.min.y), pos2(side.max.x, side.max.y)], Stroke::new(1.0_f32, pt.separator));
+    // Mini left sidebar + center pane (floating islands in Bento mode).
+    let gap = if pt.bento_panels { 3.0 } else { 0.0 };
+    let island_r = if pt.bento_panels { 3.5 } else { 0.0 };
+    let side = Rect::from_min_max(pos2(preview.min.x + gap, bar.max.y + gap), pos2(preview.min.x + 38.0, preview.max.y - gap));
+    painter.rect_filled(side, island_r, if pt.bento_panels { pt.bg_panel } else { pt.bg_faint });
+    if pt.bento_panels {
+        painter.rect_stroke(side, island_r, Stroke::new(0.8_f32, pt.separator));
+    } else {
+        painter.line_segment([pos2(side.max.x, side.min.y), pos2(side.max.x, side.max.y)], Stroke::new(1.0_f32, pt.separator));
+    }
     for (idx, active) in [(0, false), (1, true), (2, false)] {
-        let row = Rect::from_min_size(side.min + vec2(4.0, 5.0 + idx as f32 * 10.0), vec2(30.0, 7.0));
+        let row = Rect::from_min_size(side.min + vec2(3.5, 4.0 + idx as f32 * 9.5), vec2(side.width() - 7.0, 6.5));
         if active {
-            painter.rect_filled(row, 2.0, pt.accent_soft);
-            painter.rect_filled(Rect::from_min_size(row.min, vec2(2.5, row.height())), 1.0, pt.accent);
-            painter.rect_filled(Rect::from_min_size(row.min + vec2(5.0, 2.5), vec2(18.0, 2.0)), 1.0, pt.accent);
+            match pt.sidebar_style {
+                SidebarActiveStyle::SolidPill => {
+                    painter.rect_filled(row, 2.5, pt.accent);
+                    painter.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 2.2), vec2(16.0, 2.0)), 1.0, pt.selection_fg);
+                }
+                SidebarActiveStyle::DotMinimal => {
+                    painter.circle_filled(pos2(row.min.x + 2.5, row.center().y), 1.5, pt.accent);
+                    painter.rect_filled(Rect::from_min_size(row.min + vec2(6.0, 2.2), vec2(16.0, 2.0)), 1.0, pt.accent);
+                }
+                SidebarActiveStyle::SoftPill | SidebarActiveStyle::LeftBar => {
+                    painter.rect_filled(row, 2.0, pt.accent_soft);
+                    if pt.sidebar_style == SidebarActiveStyle::LeftBar {
+                        painter.rect_filled(Rect::from_min_size(row.min, vec2(2.0, row.height())), 1.0, pt.accent);
+                    }
+                    painter.rect_filled(Rect::from_min_size(row.min + vec2(4.5, 2.2), vec2(16.0, 2.0)), 1.0, pt.accent);
+                }
+            }
         } else {
-            painter.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 2.5), vec2(20.0, 2.0)), 1.0, pt.text_muted.gamma_multiply(0.65));
+            painter.rect_filled(Rect::from_min_size(row.min + vec2(4.0, 2.2), vec2(18.0, 2.0)), 1.0, pt.text_muted.gamma_multiply(0.65));
         }
     }
 
-    // Mini grid thumbnails on the right.
-    let grid_left = side.max.x + 6.0;
-    let grid_top = bar.max.y + 6.0;
+    // Mini center island + grid thumbnails.
+    let center = Rect::from_min_max(pos2(side.max.x + gap, bar.max.y + gap), pos2(preview.max.x - gap, preview.max.y - gap));
+    if pt.bento_panels {
+        painter.rect_filled(center, island_r, pt.bg_panel);
+        painter.rect_stroke(center, island_r, Stroke::new(0.8_f32, pt.separator));
+    }
+    let grid_left = center.min.x + 5.0;
+    let grid_top = center.min.y + 4.5;
     for col in 0..3 {
-        let thumb = Rect::from_min_size(pos2(grid_left + col as f32 * 36.0, grid_top), vec2(30.0, 26.0));
-        painter.rect_filled(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), if col == 0 { pt.bg_control } else { pt.bg_sunken });
+        let thumb = Rect::from_min_size(pos2(grid_left + col as f32 * 34.0, grid_top), vec2(28.0, 22.0));
+        painter.rect_filled(thumb, (pt.card_rounding * 0.4).clamp(2.0, 4.0), if col == 0 { pt.bg_control } else { pt.bg_sunken });
         if col == 0 {
-            painter.rect_stroke(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), Stroke::new(1.5_f32, pt.accent));
+            painter.rect_stroke(thumb, (pt.card_rounding * 0.4).clamp(2.0, 4.0), Stroke::new(1.5_f32, pt.accent));
         } else {
-            painter.rect_stroke(thumb, (pt.rounding * 0.5).clamp(2.0, 4.0), Stroke::new(1.0_f32, pt.separator));
+            painter.rect_stroke(thumb, (pt.card_rounding * 0.4).clamp(2.0, 4.0), Stroke::new(1.0_f32, pt.separator));
         }
-        let caption = Rect::from_min_size(pos2(thumb.min.x + 3.0, thumb.max.y + 3.0), vec2(20.0, 2.5));
+        let caption = Rect::from_min_size(pos2(thumb.min.x + 2.0, thumb.max.y + 2.5), vec2(18.0, 2.0));
         painter.rect_filled(caption, 1.0, pt.text_muted.gamma_multiply(0.55));
     }
 
-    // Footer: preset title, subtitle, and 3 palette swatch dots.
-    let title = if selected { format!("✓ {}", preset.label()) } else { preset.label().to_string() };
+    // Footer: title, subtitle, and 3 palette swatch dots.
+    let title = if selected { format!("✓ {name}") } else { name.to_string() };
     let title_color = if selected { cur.accent } else { cur.text };
     painter.text(
         pos2(rect.min.x + 8.0, preview.max.y + 7.0),
@@ -1304,7 +1451,7 @@ fn theme_preview_card(ui: &mut Ui, preset: ThemePreset, light: bool, selected: b
     painter.text(
         pos2(rect.min.x + 8.0, preview.max.y + 23.0),
         Align2::LEFT_TOP,
-        preset.subtitle(),
+        subtitle,
         FontId::proportional(10.0),
         cur.text_muted,
     );
@@ -1327,7 +1474,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut app = crate::app::App::with_config(&ctx, crate::config::Config::default());
         app.show_settings = true;
-        app.config.settings_page = SettingsPage::General;
+        app.config.settings_page = SettingsPage::Appearance;
 
         fn find_text(shape: &egui::epaint::Shape, needle: &str) -> Option<egui::Pos2> {
             match shape {
@@ -1354,14 +1501,14 @@ mod tests {
 
         // Hovering previews MujiWarm without overwriting saved config.
         let _ = run(&mut app, vec![egui::Event::PointerMoved(muji_pos)]);
-        assert_eq!(app.theme_preview, Some(ThemePreset::MujiWarm));
-        assert_eq!(app.config.theme_preset, ThemePreset::ClassicOrange);
-        assert_eq!(app.effective_theme_preset(), ThemePreset::MujiWarm);
+        assert_eq!(app.theme_preview, Some(ThemeSelection::BuiltIn(ThemePreset::MujiWarm)));
+        assert_eq!(app.config.theme_preset, ThemePreset::TactileBento);
+        assert_eq!(app.effective_theme_selection(), ThemeSelection::BuiltIn(ThemePreset::MujiWarm));
 
         // Moving away clears the preview.
         let _ = run(&mut app, vec![egui::Event::PointerMoved(pos2(5.0, 5.0))]);
         assert_eq!(app.theme_preview, None);
-        assert_eq!(app.effective_theme_preset(), ThemePreset::ClassicOrange);
+        assert_eq!(app.effective_theme_selection(), ThemeSelection::BuiltIn(ThemePreset::TactileBento));
 
         // Clicking commits MujiWarm into config.
         let _ = run(

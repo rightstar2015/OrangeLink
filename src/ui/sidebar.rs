@@ -86,17 +86,24 @@ impl App {
 
     pub fn sidebar(&mut self, ctx: &egui::Context) {
         let stats = self.cached_sidebar_stats();
+        let t = tokens();
         egui::SidePanel::left("sidebar")
             .resizable(true)
             .default_width(230.0)
             .width_range(180.0..=420.0)
+            .frame(panel_outer_frame(&t, 6.0, 3.0))
+            .show_separator_line(!t.bento_panels)
             .show(ctx, |ui| {
+                panel_frame(&t, false).show(ui, |ui| {
                 let Some(lib) = self.lib.as_ref() else { return };
-                ui.add_space(6.0);
-                // The library's name opens what can be done with the library; the
-                // help menu sits at the bottom.
+                ui.add_space(2.0);
+                // The library's name opens what can be done with the library, and
+                // view-history navigation (← →) sits right beside it in the sidebar
+                // header so it stays clearly separated from Undo/Redo in the top bar.
                 let lib_btn = ui
-                    .menu_button(RichText::new(format!("{}   ", lib.name())).heading().strong(), |ui| {
+                    .horizontal(|ui| {
+                        let btn = ui
+                            .menu_button(RichText::new(format!("{}   ", lib.name())).heading().strong(), |ui| {
                     if ui.button(t!("開啟其他資源庫…")).clicked() {
                         self.act(Action::OpenLibraryDialog);
                         ui.close_menu();
@@ -170,8 +177,35 @@ impl App {
                         let _ = open::that_detached(&lib.root);
                         ui.close_menu();
                     }
+                            })
+                            .response;
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            egui::Frame::none()
+                                .fill(t.bg_control)
+                                .stroke(Stroke::new(1.0_f32, t.separator))
+                                .rounding(t.rounding)
+                                .inner_margin(egui::Margin::symmetric(3.0, 1.0))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.x = 2.0;
+                                    if ui
+                                        .add_enabled(self.history.can_go_forward(), egui::Button::new("→").frame(false))
+                                        .on_hover_text(t!("下一個檢視（Alt + →）"))
+                                        .clicked()
+                                    {
+                                        self.act(Action::NavForward);
+                                    }
+                                    if ui
+                                        .add_enabled(self.history.can_go_back(), egui::Button::new("←").frame(false))
+                                        .on_hover_text(t!("上一個檢視（Alt + ←、滑鼠側鍵）"))
+                                        .clicked()
+                                    {
+                                        self.act(Action::NavBack);
+                                    }
+                                });
+                        });
+                        btn
                     })
-                    .response;
+                    .inner;
                 paint_arrow(ui.painter(), lib_btn.rect.right_center() - vec2(10.0, 0.0), Arrow::Open, ui.visuals().weak_text_color());
                 lib_btn.on_hover_text(t!("資源庫位置：{root}\n點一下開啟資源庫選單", root = lib.root.display()));
                 ui.separator();
@@ -372,6 +406,7 @@ impl App {
                 });
                 self.tag_search = tag_search;
                 self.folder_search = folder_search;
+                });
             });
     }
 

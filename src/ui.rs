@@ -211,7 +211,12 @@ fn tree_row(
     sense: Sense,
 ) -> egui::Response {
     let resp = nav_row_ex(ui, selected, indent + 14.0, label, count, dot, sense);
-    let color = if selected { accent() } else { ui.visuals().weak_text_color() };
+    let t = tokens();
+    let color = if selected {
+        if t.sidebar_style == SidebarActiveStyle::SolidPill { t.selection_fg } else { t.accent }
+    } else {
+        ui.visuals().weak_text_color()
+    };
     paint_arrow(ui.painter(), resp.rect.left_center() + vec2(14.0 + indent, 0.0), arrow, color);
     resp
 }
@@ -235,26 +240,54 @@ fn nav_row_ex(
         || resp.dnd_hover_payload::<DragFolder>().is_some()
         || resp.dnd_hover_payload::<DragSmart>().is_some();
     if selected {
-        painter.rect_filled(rect, rounding(), t.accent_soft);
-        let bar = Rect::from_min_max(rect.min + vec2(0.0, 4.0), pos2(rect.min.x + 2.5, rect.max.y - 4.0));
-        painter.rect_filled(bar, 1.5, accent());
+        match t.sidebar_style {
+            SidebarActiveStyle::LeftBar => {
+                painter.rect_filled(rect, rounding(), t.accent_soft);
+                let bar = Rect::from_min_max(rect.min + vec2(0.0, 4.0), pos2(rect.min.x + 2.5, rect.max.y - 4.0));
+                painter.rect_filled(bar, 1.5, t.accent);
+            }
+            SidebarActiveStyle::SoftPill => {
+                painter.rect_filled(rect, rounding(), t.accent_soft);
+                painter.rect_stroke(rect, rounding(), Stroke::new(1.0_f32, t.accent.gamma_multiply(0.45)));
+            }
+            SidebarActiveStyle::SolidPill => {
+                painter.rect_filled(rect, rounding(), t.accent);
+            }
+            SidebarActiveStyle::DotMinimal => {
+                painter.circle_filled(pos2(rect.min.x + 4.5, rect.center().y), 2.5, t.accent);
+            }
+        }
     } else if resp.hovered() || drop_hover {
         painter.rect_filled(rect, rounding(), v.widgets.hovered.weak_bg_fill);
     }
     if drop_hover {
-        painter.rect_stroke(rect, rounding(), Stroke::new(1.5_f32, accent()));
+        painter.rect_stroke(rect, rounding(), Stroke::new(1.5_f32, t.accent));
     }
-    let color = if selected { accent() } else { v.text_color() };
+    let solid_selected = selected && t.sidebar_style == SidebarActiveStyle::SolidPill;
+    let color = if solid_selected {
+        t.selection_fg
+    } else if selected {
+        t.accent
+    } else {
+        v.text_color()
+    };
     let mut text_x = 10.0 + indent;
     if let Some(c) = dot {
         painter.circle_filled(rect.left_center() + vec2(text_x + 5.0, 0.0), 4.5, c);
         text_x += 16.0;
     }
+    let count_color = if solid_selected {
+        t.selection_fg
+    } else if selected {
+        t.accent
+    } else {
+        v.weak_text_color()
+    };
     let count_galley = count.map(|n| {
         painter.layout_no_wrap(
             n.to_string(),
             FontId::proportional(11.0),
-            if selected { accent() } else { v.weak_text_color() },
+            count_color,
         )
     });
     let pill_w = count_galley.as_ref().map_or(0.0, |g| (g.size().x + 10.0).max(20.0));
@@ -272,14 +305,16 @@ fn nav_row_ex(
             pos2(rect.max.x - 6.0 - pill_w * 0.5, rect.center().y),
             vec2(pill_w, 16.0),
         );
-        let pill_bg = if selected {
+        let pill_bg = if solid_selected {
+            Color32::from_black_alpha(40)
+        } else if selected {
             t.accent_soft
         } else {
             t.bg_control.gamma_multiply(0.55)
         };
         painter.rect_filled(pill_rect, 8.0, pill_bg);
         let text_pos = pill_rect.center() - galley.size() * 0.5;
-        painter.galley(text_pos, galley, if selected { accent() } else { v.weak_text_color() });
+        painter.galley(text_pos, galley, count_color);
     }
     resp
 }

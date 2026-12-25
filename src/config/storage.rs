@@ -26,6 +26,14 @@ fn config_path() -> Option<PathBuf> {
     std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("OrangeLink").join("config.json"))
 }
 
+/// Directory storing user-imported / custom JSON theme files (`%APPDATA%\OrangeLink\themes`).
+pub fn themes_dir() -> Option<PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
+    std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("OrangeLink").join("themes"))
+}
+
 pub(super) const CONFIG_VERSION: u32 = 4;
 
 /// Why the config file couldn't be read this run, and where the original was kept.

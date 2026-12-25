@@ -13,6 +13,7 @@ pub enum ThemeSetting {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum ThemePreset {
     #[default]
+    TactileBento,
     ClassicOrange,
     MujiWarm,
     MatchaStudio,
@@ -21,7 +22,8 @@ pub enum ThemePreset {
 }
 
 impl ThemePreset {
-    pub const ALL: [ThemePreset; 5] = [
+    pub const ALL: [ThemePreset; 6] = [
+        ThemePreset::TactileBento,
         ThemePreset::ClassicOrange,
         ThemePreset::MujiWarm,
         ThemePreset::MatchaStudio,
@@ -31,6 +33,7 @@ impl ThemePreset {
 
     pub fn label(self) -> &'static str {
         match self {
+            ThemePreset::TactileBento => t!("模組便當盒"),
             ThemePreset::ClassicOrange => t!("經典橘色"),
             ThemePreset::MujiWarm => t!("柔和無印風"),
             ThemePreset::MatchaStudio => t!("靜謐抹茶"),
@@ -41,11 +44,12 @@ impl ThemePreset {
 
     pub fn subtitle(self) -> &'static str {
         match self {
+            ThemePreset::TactileBento => t!("圓角浮島・清晰分區"),
             ThemePreset::ClassicOrange => t!("中性灰底・品牌暖橘"),
-            ThemePreset::MujiWarm => t!("溫潤紙感・陶土原木"),
+            ThemePreset::MujiWarm => t!("溫潤紙感・浮起卡片"),
             ThemePreset::MatchaStudio => t!("淡雅灰綠・護眼舒緩"),
             ThemePreset::MonochromePro => t!("純淨灰階・零色偏"),
-            ThemePreset::MistBlue => t!("清爽霧藍・現代工具"),
+            ThemePreset::MistBlue => t!("清爽霧藍・極簡畫廊"),
         }
     }
 }
@@ -94,6 +98,7 @@ pub enum ImportMode {
 pub enum SettingsPage {
     #[default]
     General,
+    Appearance,
     ImportDelete,
     Preview,
     Highlights,
@@ -106,8 +111,9 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 10] = [
+    pub const ALL: [SettingsPage; 11] = [
         SettingsPage::General,
+        SettingsPage::Appearance,
         SettingsPage::ImportDelete,
         SettingsPage::Preview,
         SettingsPage::Highlights,
@@ -122,6 +128,7 @@ impl SettingsPage {
     pub fn label(self) -> &'static str {
         match self {
             SettingsPage::General => t!("一般"),
+            SettingsPage::Appearance => t!("外觀與主題"),
             SettingsPage::ImportDelete => t!("匯入與刪除"),
             SettingsPage::Preview => t!("預覽與播放"),
             SettingsPage::Highlights => t!("直播精華"),

@@ -41,6 +41,13 @@ impl App {
             Action::ShowShortcuts => self.show_shortcuts = true,
             Action::SetThemePreset(preset) => {
                 self.config.theme_preset = preset;
+                self.config.custom_theme_id = None;
+                self.theme_preview = None;
+                self.apply_settings(ctx);
+                self.config.save();
+            }
+            Action::SetCustomTheme(id) => {
+                self.config.custom_theme_id = Some(id);
                 self.theme_preview = None;
                 self.apply_settings(ctx);
                 self.config.save();

@@ -154,27 +154,35 @@ fn summary_line(it: &crate::model::Item) -> String {
 
 impl App {
     pub fn inspector(&mut self, ctx: &egui::Context) {
+        let t = tokens();
         egui::SidePanel::right("inspector")
             .resizable(true)
             .default_width(300.0)
             .width_range(240.0..=520.0)
+            .frame(panel_outer_frame(&t, 3.0, 6.0))
+            .show_separator_line(!t.bento_panels)
             .show(ctx, |ui| {
-                // One item's actions stay at the bottom, however far its
-                // sections scroll.
-                if let (1, Some(id)) = (self.selected.len(), self.selected.iter().next().cloned()) {
-                    egui::TopBottomPanel::bottom("inspector-actions").show_separator_line(true).show_inside(ui, |ui| {
-                        ui.add_space(6.0);
-                        self.inspector_actions(ui, &id);
-                        ui.add_space(2.0);
-                    });
-                }
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                    ui.add_space(8.0);
-                    match self.selected.len() {
-                        0 => self.inspector_empty(ui),
-                        1 => self.inspector_single(ui),
-                        _ => self.inspector_multi(ui),
+                panel_frame(&t, false).show(ui, |ui| {
+                    // One item's actions stay at the bottom, however far its
+                    // sections scroll.
+                    if let (1, Some(id)) = (self.selected.len(), self.selected.iter().next().cloned()) {
+                        egui::TopBottomPanel::bottom("inspector-actions")
+                            .frame(egui::Frame::none().fill(t.bg_panel).inner_margin(egui::Margin::symmetric(2.0, 2.0)))
+                            .show_separator_line(true)
+                            .show_inside(ui, |ui| {
+                                ui.add_space(6.0);
+                                self.inspector_actions(ui, &id);
+                                ui.add_space(2.0);
+                            });
                     }
+                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui.add_space(4.0);
+                        match self.selected.len() {
+                            0 => self.inspector_empty(ui),
+                            1 => self.inspector_single(ui),
+                            _ => self.inspector_multi(ui),
+                        }
+                    });
                 });
             });
     }

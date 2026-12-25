@@ -351,8 +351,10 @@ pub struct App {
     /// A text box had the keyboard at the end of the last frame. egui drops that
     /// focus as soon as Esc arrives, before `handle_keys` can see it was typing.
     typing: bool,
-    /// Temporary theme preset while hovering a preview card in Settings.
-    pub theme_preview: Option<ThemePreset>,
+    /// Temporary theme selection while hovering a preview card in Settings.
+    pub theme_preview: Option<crate::ui::ThemeSelection>,
+    /// Loaded user JSON themes from `%APPDATA%\OrangeLink\themes\*.json`.
+    pub custom_themes: Vec<crate::ui::LoadedCustomTheme>,
     /// Active keyboard focus item (extends Shift+arrow range from `anchor`).
     caret: Option<String>,
 }
@@ -362,6 +364,8 @@ impl App {
         crate::ui::apply_theme(&cc.egui_ctx, ThemePreset::default(), UiDensity::default(), None);
         crate::player::warm_up();
         let mut app = Self::with_config(&cc.egui_ctx, Config::load());
+        app.reload_custom_themes();
+        app.apply_settings(&cc.egui_ctx);
         app.ffmpeg_dir = media::find_ffmpeg_dir(app.config.ffmpeg_dir.as_deref());
         log_ffmpeg_choice(app.config.ffmpeg_dir.as_deref(), app.ffmpeg_dir.as_deref());
         app.ui_scale_draft = app.config.ui_scale;
@@ -566,6 +570,7 @@ impl App {
             dialog_focused: false,
             typing: false,
             theme_preview: None,
+            custom_themes: Vec::new(),
             caret: None,
         }
     }
@@ -1024,9 +1029,27 @@ impl App {
             .collect()
     }
 
-    /// Active theme preset (hovered preview in Settings, or saved config).
-    pub fn effective_theme_preset(&self) -> ThemePreset {
-        self.theme_preview.unwrap_or(self.config.theme_preset)
+    /// Active theme selection (hovered preview in Settings, or saved config).
+    pub fn effective_theme_selection(&self) -> crate::ui::ThemeSelection {
+        if let Some(sel) = &self.theme_preview {
+            return sel.clone();
+        }
+        if let Some(id) = &self.config.custom_theme_id {
+            if self.custom_themes.iter().any(|t| t.id == *id) {
+                return crate::ui::ThemeSelection::Custom(id.clone());
+            }
+        }
+        crate::ui::ThemeSelection::BuiltIn(self.config.theme_preset)
+    }
+
+    /// Reloads custom JSON themes from `%APPDATA%\OrangeLink\themes` (no-op in tests).
+    pub fn reload_custom_themes(&mut self) {
+        let Some(dir) = crate::config::themes_dir() else { return };
+        let (themes, warnings) = crate::ui::load_custom_themes_from(&dir);
+        for w in warnings {
+            crate::log::error("theme", &w);
+        }
+        self.custom_themes = themes;
     }
 
     /// Applies theme and UI scale from the config.
@@ -1041,8 +1064,14 @@ impl App {
             ThemeSetting::Light => egui::ThemePreference::Light,
             ThemeSetting::System => egui::ThemePreference::System,
         });
-        // Both themes' styles again, so whichever is picked has OrangeLink's colours.
-        crate::ui::apply_theme(ctx, self.effective_theme_preset(), self.config.ui_density, self.config.accent_override);
+        let sel = self.effective_theme_selection();
+        let (dark_tok, light_tok) = crate::ui::resolve_selection_tokens(
+            &sel,
+            &self.custom_themes,
+            self.config.theme_preset,
+            self.config.accent_override,
+        );
+        crate::ui::apply_theme_tokens(ctx, dark_tok, light_tok, self.config.ui_density);
         ctx.set_zoom_factor(self.config.ui_scale.clamp(0.6, 2.0));
     }
 
@@ -1081,7 +1110,14 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.frame += 1;
         let dark = ctx.style().visuals.dark_mode;
-        crate::ui::set_theme_state(self.effective_theme_preset(), !dark, self.config.accent_override);
+        let sel = self.effective_theme_selection();
+        let (dark_tok, light_tok) = crate::ui::resolve_selection_tokens(
+            &sel,
+            &self.custom_themes,
+            self.config.theme_preset,
+            self.config.accent_override,
+        );
+        crate::ui::set_theme_state_resolved(dark_tok, light_tok, !dark);
         // The title bar follows, also when "system" flips with Windows' own setting.
         if self.title_bar_dark != Some(dark) {
             crate::ui::set_title_bar_dark(frame, dark);
@@ -1185,12 +1221,17 @@ impl eframe::App for App {
                 if self.view != View::InstalledFonts {
                     self.inspector(ctx);
                 }
-                egui::CentralPanel::default().show(ctx, |ui| {
-                    if self.view == View::InstalledFonts {
-                        self.installed_fonts_ui(ui);
-                    } else {
-                        self.grid_ui(ui);
-                    }
+                let t = crate::ui::tokens();
+                let center_outer = crate::ui::panel_outer_frame(&t, 3.0, if self.view == View::InstalledFonts { 6.0 } else { 3.0 });
+                egui::CentralPanel::default().frame(center_outer).show(ctx, |ui| {
+                    let inner = crate::ui::panel_frame(&t, true);
+                    inner.show(ui, |ui| {
+                        if self.view == View::InstalledFonts {
+                            self.installed_fonts_ui(ui);
+                        } else {
+                            self.grid_ui(ui);
+                        }
+                    });
                 });
             }
             self.drag_overlay(ctx);

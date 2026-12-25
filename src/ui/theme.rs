@@ -1,22 +1,70 @@
-//! The look in one place: fonts, colours, corners, spacing and type sizes.
+//! The look in one place: fonts, colours, corners, surface styles, spacing,
+//! built-in presets, and user-customizable JSON theme files.
 //!
-//! `apply_theme` is the one entry point. It sets up both themes at once: the
-//! Catppuccin palette as the base (Mocha for dark, Latte for light), then
-//! OrangeLink's own colours on top. Which of the two is shown follows the
-//! dark / light / system setting, and switching calls `apply_theme` again.
+//! `apply_theme` is the one entry point. It sets up both dark and light styles
+//! at once from the resolved `(dark_tokens, light_tokens)` pair (either a
+//! built-in `ThemePreset` or a user-loaded `ThemeSpec` JSON file), plus any
+//! optional `accent_override`.
 //!
-//! The drawing code uses the named colours below (`accent()`, `star()`, …) and
-//! the constants, never raw RGB values, so a change here changes it everywhere.
+//! The drawing code uses the named colours and helpers below (`tokens()`,
+//! `accent()`, `star()`, …), never raw RGB values, so a change here changes it
+//! everywhere.
 
 use crate::config::{ThemePreset, UiDensity};
 use catppuccin_egui::{LATTE, MOCHA};
 use eframe::egui::{self, vec2, Color32, FontFamily, FontId, Rounding, Stroke, TextStyle};
+use serde::{Deserialize, Serialize};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-/// Design tokens of one theme.
-#[derive(Clone, Copy)]
+/// Maximum size of a user JSON theme file (256 KiB).
+const MAX_THEME_FILE_BYTES: u64 = 256 * 1024;
+/// Current JSON theme schema version.
+pub const THEME_SCHEMA_VERSION: u32 = 1;
+
+/// How the active row in the left sidebar is highlighted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarActiveStyle {
+    /// Soft accent wash with a crisp vertical bar on the left edge.
+    #[default]
+    LeftBar,
+    /// Rounded soft accent pill with a subtle accent border.
+    SoftPill,
+    /// High-contrast solid accent pill (Tactile Bento signature).
+    SolidPill,
+    /// Clean transparent row with a small accent indicator dot and accent text.
+    DotMinimal,
+}
+
+/// How thumbnail cards in the grid/justified view are framed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CardFrameStyle {
+    /// Crisp 1px border at rest, bold accent ring on selection.
+    #[default]
+    Crisp,
+    /// Elevated warm card with soft shadow depth (Warm Atelier signature).
+    Elevated,
+    /// Clean borderless thumbnail at rest; border appears on hover/selection.
+    Borderless,
+    /// Distinct rounded container frame matching Bento island panels.
+    BentoCard,
+}
+
+/// Identifies either a built-in theme preset or a custom loaded JSON theme.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ThemeSelection {
+    BuiltIn(ThemePreset),
+    Custom(String),
+}
+
+/// Design tokens of one theme (dark or light variant).
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Tokens {
     // Background layers, from the deepest to the most raised.
-    /// Text fields, thumbnail tiles, tracks: below the panels.
+    /// Text fields, thumbnail tiles, tracks, and the canvas behind Bento islands.
     pub bg_sunken: Color32,
     /// Side panels, windows, menus.
     pub bg_panel: Color32,
@@ -46,10 +94,10 @@ pub(crate) struct Tokens {
     /// The edge of a control under the pointer, of windows and popups.
     pub outline: Color32,
 
-    // OrangeLink's own colours, on top of the palette.
-    /// The orange: active filters, headings, the selected thumbnail's frame.
+    // Brand and semantic colours.
+    /// Primary accent: active filters, headings, selected thumbnail's frame.
     pub accent: Color32,
-    /// Soft translucent orange wash for active sidebar rows, filter chips, and toggles.
+    /// Soft translucent accent wash for active rows, filter chips, and toggles.
     pub accent_soft: Color32,
     /// Selected list rows and selected text.
     pub selection_bg: Color32,
@@ -62,39 +110,112 @@ pub(crate) struct Tokens {
     pub warning: Color32,
     /// Failed, or about to destroy something.
     pub danger: Color32,
-    /// Section labels in the download window; the in / out marks and the
-    /// loudness curve of the player.
+    /// Section labels in the download window; in/out marks and loudness curve.
     pub info: Color32,
 
-    // Shape language per theme preset.
+    // Shape & surface language per theme.
     pub rounding: f32,
+    pub card_rounding: f32,
     pub chip_rounding: f32,
     pub window_rounding: f32,
     pub menu_rounding: f32,
+    pub panel_rounding: f32,
+    pub bento_panels: bool,
+    pub sidebar_style: SidebarActiveStyle,
+    pub card_frame: CardFrameStyle,
 }
 
 const fn gray(v: u8) -> Color32 {
     Color32::from_rgb(v, v, v)
 }
 
-/// Mocha's layers and contrast steps, in neutral greys: this is a tool for
-/// judging pictures, and a blue-violet tint around them (Mocha's background
-/// is (30, 30, 46), its text (205, 214, 244)) shifts how their colours look.
-/// Each grey matches the lightness of the Mocha colour it replaces.
+/// Tactile Bento (dark): deep canvas with floating rounded island panels and fresh sage accent.
+const BENTO_DARK: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(13, 16, 14),
+    bg_panel: Color32::from_rgb(23, 29, 25),
+    bg_elevated: Color32::from_rgb(33, 41, 36),
+    bg_faint: Color32::from_rgb(28, 35, 30),
+    bg_control: Color32::from_rgb(42, 52, 46),
+    bg_hover: Color32::from_rgb(54, 67, 59),
+    bg_pressed: Color32::from_rgb(66, 82, 72),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(18, 22, 19),
+    text: Color32::from_rgb(226, 234, 226),
+    text_muted: Color32::from_rgb(150, 167, 152),
+    separator: Color32::from_rgb(40, 51, 44),
+    outline: Color32::from_rgb(73, 93, 80),
+    accent: Color32::from_rgb(126, 194, 138),
+    accent_soft: Color32::from_rgba_premultiplied(20, 32, 22, 42),
+    selection_bg: Color32::from_rgb(126, 194, 138),
+    selection_fg: Color32::from_rgb(18, 22, 19),
+    link: Color32::from_rgb(136, 206, 148),
+    star: Color32::from_rgb(240, 194, 68),
+    good: Color32::from_rgb(126, 204, 138),
+    warning: Color32::from_rgb(242, 182, 78),
+    danger: Color32::from_rgb(240, 118, 110),
+    info: Color32::from_rgb(124, 184, 226),
+    rounding: 7.0,
+    card_rounding: 9.0,
+    chip_rounding: 12.0,
+    window_rounding: 10.0,
+    menu_rounding: 8.0,
+    panel_rounding: 10.0,
+    bento_panels: true,
+    sidebar_style: SidebarActiveStyle::SolidPill,
+    card_frame: CardFrameStyle::BentoCard,
+};
+
+/// Tactile Bento (light): soft sage-stone canvas with crisp floating white-tinted panels.
+const BENTO_LIGHT: Tokens = Tokens {
+    bg_sunken: Color32::from_rgb(223, 230, 220),
+    bg_panel: Color32::from_rgb(242, 246, 240),
+    bg_elevated: Color32::from_rgb(250, 252, 249),
+    bg_faint: Color32::from_rgb(233, 240, 231),
+    bg_control: Color32::from_rgb(226, 234, 224),
+    bg_hover: Color32::from_rgb(212, 224, 210),
+    bg_pressed: Color32::from_rgb(198, 213, 196),
+    bg_viewer: gray(16),
+    kbd_bg: Color32::from_rgb(228, 235, 225),
+    text: Color32::from_rgb(38, 51, 40),
+    text_muted: Color32::from_rgb(101, 120, 103),
+    separator: Color32::from_rgb(205, 217, 202),
+    outline: Color32::from_rgb(155, 176, 157),
+    accent: Color32::from_rgb(62, 124, 73),
+    accent_soft: Color32::from_rgba_premultiplied(12, 24, 14, 30),
+    selection_bg: Color32::from_rgb(62, 124, 73),
+    selection_fg: Color32::WHITE,
+    link: Color32::from_rgb(54, 114, 65),
+    star: Color32::from_rgb(184, 130, 18),
+    good: Color32::from_rgb(44, 134, 68),
+    warning: Color32::from_rgb(176, 108, 18),
+    danger: Color32::from_rgb(192, 58, 50),
+    info: Color32::from_rgb(52, 114, 172),
+    rounding: 7.0,
+    card_rounding: 9.0,
+    chip_rounding: 12.0,
+    window_rounding: 10.0,
+    menu_rounding: 8.0,
+    panel_rounding: 10.0,
+    bento_panels: true,
+    sidebar_style: SidebarActiveStyle::SolidPill,
+    card_frame: CardFrameStyle::BentoCard,
+};
+
+/// Classic Orange (dark): Mocha's lightness steps in neutral greys + brand orange.
 const DARK: Tokens = Tokens {
-    bg_sunken: gray(12),  // Mocha crust (17, 17, 27), a little deeper so thumbnails stand off the panel
-    bg_panel: gray(30),   // Mocha base    (30, 30, 46)
+    bg_sunken: gray(12),
+    bg_panel: gray(30),
     bg_elevated: gray(38),
-    bg_faint: gray(36),   // between base and surface 0
-    bg_control: gray(50), // Mocha surface0 (49, 50, 68)
-    bg_hover: gray(64),   // between surface0 and surface1
-    bg_pressed: gray(78), // Mocha surface1 (69, 71, 90), a step lighter
+    bg_faint: gray(36),
+    bg_control: gray(50),
+    bg_hover: gray(64),
+    bg_pressed: gray(78),
     bg_viewer: gray(16),
     kbd_bg: gray(20),
-    text: gray(220),       // Mocha text     (205, 214, 244)
-    text_muted: gray(172), // Mocha subtext0 (166, 173, 200)
+    text: gray(220),
+    text_muted: gray(172),
     separator: gray(46),
-    outline: gray(112), // Mocha overlay0 (108, 112, 134)
+    outline: gray(112),
     accent: Color32::from_rgb(255, 140, 50),
     accent_soft: Color32::from_rgba_premultiplied(42, 23, 8, 42),
     selection_bg: Color32::from_rgb(220, 110, 30),
@@ -106,13 +227,17 @@ const DARK: Tokens = Tokens {
     danger: Color32::from_rgb(255, 120, 110),
     info: MOCHA.blue,
     rounding: 5.0,
+    card_rounding: 6.0,
     chip_rounding: 10.0,
     window_rounding: 8.0,
     menu_rounding: 6.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::LeftBar,
+    card_frame: CardFrameStyle::Crisp,
 };
 
-/// Latte as it is (its background is already close to neutral), with the
-/// deeper brand shades that stay readable on white.
+/// Classic Orange (light): Latte neutral base with deeper brand orange.
 const LIGHT_TOKENS: Tokens = Tokens {
     bg_sunken: LATTE.crust,
     bg_panel: LATTE.base,
@@ -138,25 +263,31 @@ const LIGHT_TOKENS: Tokens = Tokens {
     danger: Color32::from_rgb(200, 50, 40),
     info: LATTE.blue,
     rounding: 5.0,
+    card_rounding: 6.0,
     chip_rounding: 10.0,
     window_rounding: 8.0,
     menu_rounding: 6.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::LeftBar,
+    card_frame: CardFrameStyle::Crisp,
 };
 
-/// Muji Warm (dark): warm walnut charcoal with soft terracotta accents.
+/// Warm Atelier / Muji Warm (dark): warm walnut charcoal with soft terracotta accents
+/// and elevated rounded cards.
 const MUJI_DARK: Tokens = Tokens {
     bg_sunken: Color32::from_rgb(20, 18, 16),
     bg_panel: Color32::from_rgb(34, 31, 28),
-    bg_elevated: Color32::from_rgb(44, 40, 36),
+    bg_elevated: Color32::from_rgb(45, 41, 37),
     bg_faint: Color32::from_rgb(39, 36, 32),
-    bg_control: Color32::from_rgb(54, 49, 44),
-    bg_hover: Color32::from_rgb(68, 62, 56),
+    bg_control: Color32::from_rgb(55, 50, 45),
+    bg_hover: Color32::from_rgb(69, 62, 56),
     bg_pressed: Color32::from_rgb(82, 74, 66),
     bg_viewer: gray(16),
     kbd_bg: Color32::from_rgb(24, 22, 20),
-    text: Color32::from_rgb(234, 227, 217),
+    text: Color32::from_rgb(235, 227, 216),
     text_muted: Color32::from_rgb(172, 162, 148),
-    separator: Color32::from_rgb(52, 47, 42),
+    separator: Color32::from_rgb(54, 49, 44),
     outline: Color32::from_rgb(116, 106, 94),
     accent: Color32::from_rgb(216, 152, 102),
     accent_soft: Color32::from_rgba_premultiplied(42, 28, 16, 48),
@@ -168,16 +299,22 @@ const MUJI_DARK: Tokens = Tokens {
     warning: Color32::from_rgb(236, 174, 82),
     danger: Color32::from_rgb(232, 116, 104),
     info: Color32::from_rgb(132, 176, 218),
-    rounding: 7.0,
+    rounding: 8.0,
+    card_rounding: 10.0,
     chip_rounding: 12.0,
     window_rounding: 10.0,
     menu_rounding: 8.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::SoftPill,
+    card_frame: CardFrameStyle::Elevated,
 };
 
-/// Muji Warm (light): soft washi-linen paper with muted terracotta brown.
+/// Warm Atelier / Muji Warm (light): soft washi-linen paper with muted terracotta brown
+/// and elevated rounded cards.
 const MUJI_LIGHT: Tokens = Tokens {
-    bg_sunken: Color32::from_rgb(234, 229, 219),
-    bg_panel: Color32::from_rgb(246, 243, 236),
+    bg_sunken: Color32::from_rgb(235, 230, 220),
+    bg_panel: Color32::from_rgb(247, 244, 237),
     bg_elevated: Color32::from_rgb(252, 250, 246),
     bg_faint: Color32::from_rgb(240, 236, 227),
     bg_control: Color32::from_rgb(232, 226, 214),
@@ -185,24 +322,29 @@ const MUJI_LIGHT: Tokens = Tokens {
     bg_pressed: Color32::from_rgb(210, 202, 188),
     bg_viewer: gray(16),
     kbd_bg: Color32::from_rgb(236, 231, 221),
-    text: Color32::from_rgb(64, 56, 48),
+    text: Color32::from_rgb(63, 55, 48),
     text_muted: Color32::from_rgb(126, 116, 104),
-    separator: Color32::from_rgb(224, 218, 206),
+    separator: Color32::from_rgb(223, 216, 202),
     outline: Color32::from_rgb(168, 158, 144),
-    accent: Color32::from_rgb(158, 92, 56),
+    accent: Color32::from_rgb(162, 90, 52),
     accent_soft: Color32::from_rgba_premultiplied(24, 14, 8, 30),
     selection_bg: Color32::from_rgb(148, 84, 50),
     selection_fg: Color32::WHITE,
-    link: Color32::from_rgb(158, 92, 56),
+    link: Color32::from_rgb(162, 90, 52),
     star: Color32::from_rgb(186, 132, 32),
     good: Color32::from_rgb(62, 132, 82),
     warning: Color32::from_rgb(174, 110, 26),
     danger: Color32::from_rgb(188, 66, 56),
     info: Color32::from_rgb(66, 116, 168),
-    rounding: 7.0,
+    rounding: 8.0,
+    card_rounding: 10.0,
     chip_rounding: 12.0,
     window_rounding: 10.0,
     menu_rounding: 8.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::SoftPill,
+    card_frame: CardFrameStyle::Elevated,
 };
 
 /// Matcha Studio (dark): deep pine ink with calm sage-green accents.
@@ -231,9 +373,14 @@ const MATCHA_DARK: Tokens = Tokens {
     danger: Color32::from_rgb(238, 120, 112),
     info: Color32::from_rgb(124, 184, 226),
     rounding: 6.0,
+    card_rounding: 7.0,
     chip_rounding: 11.0,
     window_rounding: 9.0,
     menu_rounding: 7.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::SoftPill,
+    card_frame: CardFrameStyle::Crisp,
 };
 
 /// Matcha Studio (light): soft sage-tinted paper with moss-green accents.
@@ -262,9 +409,14 @@ const MATCHA_LIGHT: Tokens = Tokens {
     danger: Color32::from_rgb(192, 58, 50),
     info: Color32::from_rgb(52, 114, 172),
     rounding: 6.0,
+    card_rounding: 7.0,
     chip_rounding: 11.0,
     window_rounding: 9.0,
     menu_rounding: 7.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::SoftPill,
+    card_frame: CardFrameStyle::Crisp,
 };
 
 /// Monochrome Pro (dark): pure neutral darkroom grey with crisp silver accent.
@@ -293,9 +445,14 @@ const MONO_DARK: Tokens = Tokens {
     danger: Color32::from_rgb(245, 118, 112),
     info: Color32::from_rgb(142, 184, 236),
     rounding: 3.0,
+    card_rounding: 4.0,
     chip_rounding: 6.0,
     window_rounding: 6.0,
     menu_rounding: 4.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::LeftBar,
+    card_frame: CardFrameStyle::Crisp,
 };
 
 /// Monochrome Pro (light): pure neutral light grey with graphite accent.
@@ -324,26 +481,31 @@ const MONO_LIGHT: Tokens = Tokens {
     danger: Color32::from_rgb(196, 52, 44),
     info: Color32::from_rgb(48, 108, 186),
     rounding: 3.0,
+    card_rounding: 4.0,
     chip_rounding: 6.0,
     window_rounding: 6.0,
     menu_rounding: 4.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::LeftBar,
+    card_frame: CardFrameStyle::Crisp,
 };
 
-/// Mist Blue (dark): deep slate blue-grey with soft sky-blue accents.
+/// Mist Blue (dark): deep slate blue-grey with soft sky-blue accents and borderless gallery feel.
 const MIST_DARK: Tokens = Tokens {
-    bg_sunken: Color32::from_rgb(15, 19, 25),
-    bg_panel: Color32::from_rgb(25, 30, 38),
-    bg_elevated: Color32::from_rgb(34, 41, 52),
-    bg_faint: Color32::from_rgb(30, 36, 46),
-    bg_control: Color32::from_rgb(44, 53, 66),
-    bg_hover: Color32::from_rgb(57, 68, 84),
-    bg_pressed: Color32::from_rgb(70, 83, 102),
+    bg_sunken: Color32::from_rgb(14, 17, 22),
+    bg_panel: Color32::from_rgb(20, 25, 34),
+    bg_elevated: Color32::from_rgb(28, 35, 48),
+    bg_faint: Color32::from_rgb(24, 30, 40),
+    bg_control: Color32::from_rgb(34, 43, 58),
+    bg_hover: Color32::from_rgb(44, 55, 75),
+    bg_pressed: Color32::from_rgb(58, 71, 94),
     bg_viewer: gray(16),
-    kbd_bg: Color32::from_rgb(19, 24, 31),
-    text: Color32::from_rgb(224, 232, 244),
-    text_muted: Color32::from_rgb(158, 172, 194),
-    separator: Color32::from_rgb(43, 52, 65),
-    outline: Color32::from_rgb(98, 114, 138),
+    kbd_bg: Color32::from_rgb(18, 22, 29),
+    text: Color32::from_rgb(226, 233, 244),
+    text_muted: Color32::from_rgb(137, 152, 176),
+    separator: Color32::from_rgb(36, 45, 58),
+    outline: Color32::from_rgb(92, 109, 136),
     accent: Color32::from_rgb(106, 168, 250),
     accent_soft: Color32::from_rgba_premultiplied(18, 32, 48, 46),
     selection_bg: Color32::from_rgb(56, 118, 210),
@@ -354,42 +516,505 @@ const MIST_DARK: Tokens = Tokens {
     warning: Color32::from_rgb(248, 182, 72),
     danger: Color32::from_rgb(250, 120, 116),
     info: Color32::from_rgb(106, 168, 250),
-    rounding: 6.0,
-    chip_rounding: 10.0,
+    rounding: 7.0,
+    card_rounding: 8.0,
+    chip_rounding: 11.0,
     window_rounding: 9.0,
     menu_rounding: 7.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::DotMinimal,
+    card_frame: CardFrameStyle::Borderless,
 };
 
-/// Mist Blue (light): cool mist paper with crisp cobalt-blue accents.
+/// Mist Blue (light): cool mist paper with crisp cobalt-blue accents and borderless gallery feel.
 const MIST_LIGHT: Tokens = Tokens {
-    bg_sunken: Color32::from_rgb(228, 234, 243),
+    bg_sunken: Color32::from_rgb(231, 237, 245),
     bg_panel: Color32::from_rgb(242, 245, 250),
     bg_elevated: Color32::from_rgb(252, 253, 255),
     bg_faint: Color32::from_rgb(235, 240, 247),
-    bg_control: Color32::from_rgb(224, 231, 241),
-    bg_hover: Color32::from_rgb(212, 222, 236),
+    bg_control: Color32::from_rgb(226, 233, 243),
+    bg_hover: Color32::from_rgb(213, 223, 238),
     bg_pressed: Color32::from_rgb(198, 211, 229),
     bg_viewer: gray(16),
     kbd_bg: Color32::from_rgb(230, 236, 245),
-    text: Color32::from_rgb(36, 45, 62),
-    text_muted: Color32::from_rgb(104, 118, 140),
+    text: Color32::from_rgb(34, 44, 62),
+    text_muted: Color32::from_rgb(102, 117, 141),
     separator: Color32::from_rgb(216, 224, 236),
     outline: Color32::from_rgb(146, 162, 186),
-    accent: Color32::from_rgb(48, 108, 208),
+    accent: Color32::from_rgb(47, 108, 208),
     accent_soft: Color32::from_rgba_premultiplied(10, 22, 40, 28),
     selection_bg: Color32::from_rgb(44, 98, 194),
     selection_fg: Color32::WHITE,
-    link: Color32::from_rgb(48, 108, 208),
+    link: Color32::from_rgb(47, 108, 208),
     star: Color32::from_rgb(190, 130, 0),
     good: Color32::from_rgb(32, 138, 76),
     warning: Color32::from_rgb(180, 108, 0),
     danger: Color32::from_rgb(200, 52, 46),
-    info: Color32::from_rgb(48, 108, 208),
-    rounding: 6.0,
-    chip_rounding: 10.0,
+    info: Color32::from_rgb(47, 108, 208),
+    rounding: 7.0,
+    card_rounding: 8.0,
+    chip_rounding: 11.0,
     window_rounding: 9.0,
     menu_rounding: 7.0,
+    panel_rounding: 0.0,
+    bento_panels: false,
+    sidebar_style: SidebarActiveStyle::DotMinimal,
+    card_frame: CardFrameStyle::Borderless,
 };
+
+// ---------------------------------------------------------------------------
+// JSON Theme Spec (user-customizable / importable / exportable themes)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SurfaceSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bento_panels: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip_rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_rounding: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub menu_rounding: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComponentSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_active: Option<SidebarActiveStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card_frame: Option<CardFrameStyle>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaletteSpec {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_sunken: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_panel: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_elevated: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_faint: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_control: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_hover: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bg_pressed: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kbd_bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_muted: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub separator: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outline: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_bg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_fg: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub star: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub good: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub danger: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub info: Option<String>,
+}
+
+/// Serializable JSON theme definition (`%APPDATA%\OrangeLink\themes\*.json`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeSpec {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    /// Built-in preset to inherit unspecified tokens from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<ThemePreset>,
+    pub surface: SurfaceSpec,
+    pub components: ComponentSpec,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dark: Option<PaletteSpec>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub light: Option<PaletteSpec>,
+}
+
+impl Default for ThemeSpec {
+    fn default() -> Self {
+        Self {
+            schema_version: THEME_SCHEMA_VERSION,
+            id: String::new(),
+            name: String::new(),
+            subtitle: None,
+            base: Some(ThemePreset::TactileBento),
+            surface: SurfaceSpec::default(),
+            components: ComponentSpec::default(),
+            dark: None,
+            light: None,
+        }
+    }
+}
+
+/// A validated custom theme loaded from a JSON file on disk.
+#[derive(Clone, Debug)]
+pub struct LoadedCustomTheme {
+    pub id: String,
+    pub name: String,
+    pub subtitle: String,
+    pub path: PathBuf,
+    pub(crate) dark: Tokens,
+    pub(crate) light: Tokens,
+}
+
+fn format_hex(c: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+fn parse_hex_color(s: &str, field: &str) -> Result<Color32, String> {
+    let hex = s.trim().strip_prefix('#').ok_or_else(|| format!("{field}: expected #RRGGBB hex color, got '{s}'"))?;
+    match hex.len() {
+        6 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            Ok(Color32::from_rgb(r, g, b))
+        }
+        8 => {
+            let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            let a = u8::from_str_radix(&hex[6..8], 16).map_err(|_| format!("{field}: invalid hex '{s}'"))?;
+            Ok(Color32::from_rgba_unmultiplied(r, g, b, a))
+        }
+        _ => Err(format!("{field}: expected #RRGGBB or #RRGGBBAA, got '{s}'")),
+    }
+}
+
+fn validate_rounding(val: f32, field: &str) -> Result<f32, String> {
+    if !val.is_finite() || !(0.0..=32.0).contains(&val) {
+        return Err(format!("{field}: rounding must be between 0 and 32, got {val}"));
+    }
+    Ok(val)
+}
+
+/// Strips control and Unicode bidi-override characters and truncates safely on a char boundary.
+fn sanitize_visible_text(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|&c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                )
+        })
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// Normalizes a theme ID to safe ASCII slug characters (`a-z`, `0-9`, `-`, `_`).
+pub fn sanitize_theme_id(raw: &str) -> String {
+    let s: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .take(48)
+        .collect();
+    s.trim_matches('-').to_string()
+}
+
+fn apply_palette_spec(mut t: Tokens, pal: &PaletteSpec, light: bool) -> Result<Tokens, String> {
+    let set = |opt: &Option<String>, target: &mut Color32, name: &str| -> Result<(), String> {
+        if let Some(s) = opt {
+            *target = parse_hex_color(s, name)?;
+        }
+        Ok(())
+    };
+    set(&pal.bg_sunken, &mut t.bg_sunken, "bg_sunken")?;
+    set(&pal.bg_panel, &mut t.bg_panel, "bg_panel")?;
+    set(&pal.bg_elevated, &mut t.bg_elevated, "bg_elevated")?;
+    set(&pal.bg_faint, &mut t.bg_faint, "bg_faint")?;
+    set(&pal.bg_control, &mut t.bg_control, "bg_control")?;
+    set(&pal.bg_hover, &mut t.bg_hover, "bg_hover")?;
+    set(&pal.bg_pressed, &mut t.bg_pressed, "bg_pressed")?;
+    set(&pal.kbd_bg, &mut t.kbd_bg, "kbd_bg")?;
+    set(&pal.text, &mut t.text, "text")?;
+    set(&pal.text_muted, &mut t.text_muted, "text_muted")?;
+    set(&pal.separator, &mut t.separator, "separator")?;
+    set(&pal.outline, &mut t.outline, "outline")?;
+    if let Some(s) = &pal.accent {
+        let c = parse_hex_color(s, "accent")?;
+        t = apply_accent(t, Some([c.r(), c.g(), c.b()]), light);
+    }
+    set(&pal.selection_bg, &mut t.selection_bg, "selection_bg")?;
+    set(&pal.selection_fg, &mut t.selection_fg, "selection_fg")?;
+    set(&pal.link, &mut t.link, "link")?;
+    set(&pal.star, &mut t.star, "star")?;
+    set(&pal.good, &mut t.good, "good")?;
+    set(&pal.warning, &mut t.warning, "warning")?;
+    set(&pal.danger, &mut t.danger, "danger")?;
+    set(&pal.info, &mut t.info, "info")?;
+    // Always keep the lightbox backdrop neutral grey so picture colours stay true.
+    t.bg_viewer = gray(16);
+    Ok(t)
+}
+
+fn palette_from_tokens(t: &Tokens) -> PaletteSpec {
+    PaletteSpec {
+        bg_sunken: Some(format_hex(t.bg_sunken)),
+        bg_panel: Some(format_hex(t.bg_panel)),
+        bg_elevated: Some(format_hex(t.bg_elevated)),
+        bg_faint: Some(format_hex(t.bg_faint)),
+        bg_control: Some(format_hex(t.bg_control)),
+        bg_hover: Some(format_hex(t.bg_hover)),
+        bg_pressed: Some(format_hex(t.bg_pressed)),
+        kbd_bg: Some(format_hex(t.kbd_bg)),
+        text: Some(format_hex(t.text)),
+        text_muted: Some(format_hex(t.text_muted)),
+        separator: Some(format_hex(t.separator)),
+        outline: Some(format_hex(t.outline)),
+        accent: Some(format_hex(t.accent)),
+        selection_bg: Some(format_hex(t.selection_bg)),
+        selection_fg: Some(format_hex(t.selection_fg)),
+        link: Some(format_hex(t.link)),
+        star: Some(format_hex(t.star)),
+        good: Some(format_hex(t.good)),
+        warning: Some(format_hex(t.warning)),
+        danger: Some(format_hex(t.danger)),
+        info: Some(format_hex(t.info)),
+    }
+}
+
+impl ThemeSpec {
+    /// Builds an exportable `ThemeSpec` from a resolved `(dark, light)` token pair.
+    pub(crate) fn from_tokens_pair(
+        id: String,
+        name: String,
+        subtitle: Option<String>,
+        base: ThemePreset,
+        dark: Tokens,
+        light: Tokens,
+    ) -> Self {
+        Self {
+            schema_version: THEME_SCHEMA_VERSION,
+            id,
+            name,
+            subtitle,
+            base: Some(base),
+            surface: SurfaceSpec {
+                bento_panels: Some(dark.bento_panels),
+                panel_rounding: Some(dark.panel_rounding),
+                rounding: Some(dark.rounding),
+                card_rounding: Some(dark.card_rounding),
+                chip_rounding: Some(dark.chip_rounding),
+                window_rounding: Some(dark.window_rounding),
+                menu_rounding: Some(dark.menu_rounding),
+            },
+            components: ComponentSpec {
+                sidebar_active: Some(dark.sidebar_style),
+                card_frame: Some(dark.card_frame),
+            },
+            dark: Some(palette_from_tokens(&dark)),
+            light: Some(palette_from_tokens(&light)),
+        }
+    }
+
+    /// Validates and resolves this JSON spec into `(dark_tokens, light_tokens)`.
+    pub(crate) fn resolve(&self, fallback_id: &str) -> Result<(String, String, String, Tokens, Tokens), String> {
+        if self.schema_version == 0 || self.schema_version > THEME_SCHEMA_VERSION {
+            return Err(format!("unsupported schema_version: {}", self.schema_version));
+        }
+        let id = sanitize_theme_id(if self.id.trim().is_empty() { fallback_id } else { &self.id });
+        if id.is_empty() {
+            return Err("theme id is empty".into());
+        }
+        let name = sanitize_visible_text(if self.name.trim().is_empty() { &id } else { &self.name }, 48);
+        if name.is_empty() {
+            return Err("theme name is empty".into());
+        }
+        let subtitle = self
+            .subtitle
+            .as_deref()
+            .map(|s| sanitize_visible_text(s, 64))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| t!("自訂 JSON 主題").to_string());
+
+        let base = self.base.unwrap_or(ThemePreset::TactileBento);
+        let mut dark = *preset_tokens(base, false);
+        let mut light = *preset_tokens(base, true);
+
+        let apply_surface = |t: &mut Tokens| -> Result<(), String> {
+            if let Some(b) = self.surface.bento_panels {
+                t.bento_panels = b;
+            }
+            if let Some(v) = self.surface.panel_rounding {
+                t.panel_rounding = validate_rounding(v, "surface.panel_rounding")?;
+            }
+            if let Some(v) = self.surface.rounding {
+                t.rounding = validate_rounding(v, "surface.rounding")?;
+            }
+            if let Some(v) = self.surface.card_rounding {
+                t.card_rounding = validate_rounding(v, "surface.card_rounding")?;
+            }
+            if let Some(v) = self.surface.chip_rounding {
+                t.chip_rounding = validate_rounding(v, "surface.chip_rounding")?;
+            }
+            if let Some(v) = self.surface.window_rounding {
+                t.window_rounding = validate_rounding(v, "surface.window_rounding")?;
+            }
+            if let Some(v) = self.surface.menu_rounding {
+                t.menu_rounding = validate_rounding(v, "surface.menu_rounding")?;
+            }
+            if let Some(s) = self.components.sidebar_active {
+                t.sidebar_style = s;
+            }
+            if let Some(c) = self.components.card_frame {
+                t.card_frame = c;
+            }
+            Ok(())
+        };
+        apply_surface(&mut dark)?;
+        apply_surface(&mut light)?;
+
+        if let Some(p) = &self.dark {
+            dark = apply_palette_spec(dark, p, false)?;
+        }
+        if let Some(p) = &self.light {
+            light = apply_palette_spec(light, p, true)?;
+        }
+        Ok((id, name, subtitle, dark, light))
+    }
+}
+
+/// Parses and validates a single JSON theme file from disk.
+pub fn load_custom_theme_file(path: &Path) -> Result<LoadedCustomTheme, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if meta.len() > MAX_THEME_FILE_BYTES {
+        return Err(format!("{}: file too large ({} bytes)", path.display(), meta.len()));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let trimmed = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let spec: ThemeSpec = serde_json::from_slice(trimmed).map_err(|e| format!("{}: {e}", path.display()))?;
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("custom");
+    let (id, name, subtitle, dark, light) = spec.resolve(stem)?;
+    Ok(LoadedCustomTheme { id, name, subtitle, path: path.to_path_buf(), dark, light })
+}
+
+/// Loads all valid `*.json` themes in `dir` (sorted by name), returning any
+/// per-file warnings without failing the whole scan.
+pub fn load_custom_themes_from(dir: &Path) -> (Vec<LoadedCustomTheme>, Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("json")))
+        .collect();
+    paths.sort();
+
+    let mut themes = Vec::new();
+    let mut warnings = Vec::new();
+    let mut seen_ids = std::collections::HashSet::new();
+    for path in paths {
+        match load_custom_theme_file(&path) {
+            Ok(theme) => {
+                if seen_ids.insert(theme.id.clone()) {
+                    themes.push(theme);
+                } else {
+                    warnings.push(format!("{}: duplicate theme id '{}'", path.display(), theme.id));
+                }
+            }
+            Err(e) => warnings.push(e),
+        }
+    }
+    themes.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    (themes, warnings)
+}
+
+/// Atomically writes a `ThemeSpec` JSON file (temp file + `sync_all` + rename).
+pub fn save_theme_spec_atomic(path: &Path, spec: &ThemeSpec) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_vec_pretty(spec).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension(format!("json.tmp.{}", crate::model::new_id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(&json)?;
+        f.write_all(b"\n")?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.to_string());
+    }
+    Ok(())
+}
+
+/// Validates an external JSON theme file and copies it atomically into `themes_dir`.
+pub fn import_theme_file_to(src: &Path, themes_dir: &Path) -> Result<LoadedCustomTheme, String> {
+    let loaded = load_custom_theme_file(src)?;
+    let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
+    let trimmed = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let mut spec: ThemeSpec = serde_json::from_slice(trimmed).map_err(|e| e.to_string())?;
+    spec.id = loaded.id.clone();
+    spec.name = loaded.name.clone();
+    let dest = themes_dir.join(format!("{}.json", loaded.id));
+    save_theme_spec_atomic(&dest, &spec)?;
+    load_custom_theme_file(&dest)
+}
+
+// ---------------------------------------------------------------------------
+// Active Theme State & Helpers
+// ---------------------------------------------------------------------------
+
+struct ActiveThemeState {
+    light: bool,
+    dark: Tokens,
+    light_tokens: Tokens,
+}
+
+static ACTIVE_THEME: Mutex<ActiveThemeState> = Mutex::new(ActiveThemeState {
+    light: false,
+    dark: BENTO_DARK,
+    light_tokens: BENTO_LIGHT,
+});
 
 pub(crate) fn rounding() -> f32 {
     tokens().rounding
@@ -407,71 +1032,28 @@ pub(crate) const ERROR_ON_DARK: Color32 = DARK.danger;
 /// The backing of pills over thumbnails.
 pub(crate) const PILL_BG: Color32 = Color32::from_black_alpha(170);
 
-/// The light theme is on this frame (set at the start of each frame).
-static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Active theme preset index (matches `ThemePreset::ALL`).
-static PRESET: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-/// Optional custom accent RGB (`0` = none, otherwise `0xFF_RR_GG_BB`).
-static ACCENT_OVERRIDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-
-fn encode_accent(rgb: Option<[u8; 3]>) -> u32 {
-    match rgb {
-        Some([r, g, b]) => 0xFF00_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b),
-        None => 0,
-    }
-}
-
-fn decode_accent(v: u32) -> Option<[u8; 3]> {
-    if v & 0xFF00_0000 == 0 {
-        None
-    } else {
-        Some([((v >> 16) & 0xFF) as u8, ((v >> 8) & 0xFF) as u8, (v & 0xFF) as u8])
-    }
-}
-
 pub(crate) fn apply_accent(mut t: Tokens, rgb: Option<[u8; 3]>, light: bool) -> Tokens {
     if let Some([r, g, b]) = rgb {
         let c = Color32::from_rgb(r, g, b);
         let luma = 0.299 * f32::from(r) + 0.587 * f32::from(g) + 0.114 * f32::from(b);
         t.accent = c;
         t.link = c;
-        t.selection_bg = c.gamma_multiply(if light { 0.85 } else { 0.82 });
-        t.selection_fg = if luma > 175.0 { Color32::BLACK } else { Color32::WHITE };
+        t.selection_bg = if t.sidebar_style == SidebarActiveStyle::SolidPill {
+            c
+        } else {
+            c.gamma_multiply(if light { 0.85 } else { 0.82 })
+        };
+        t.selection_fg = if luma > 168.0 { Color32::from_rgb(18, 22, 19) } else { Color32::WHITE };
         t.accent_soft = Color32::from_rgba_unmultiplied(r, g, b, if light { 30 } else { 44 });
     }
     t
 }
 
-fn preset_to_u8(p: ThemePreset) -> u8 {
-    match p {
-        ThemePreset::ClassicOrange => 0,
-        ThemePreset::MujiWarm => 1,
-        ThemePreset::MatchaStudio => 2,
-        ThemePreset::MonochromePro => 3,
-        ThemePreset::MistBlue => 4,
-    }
-}
-
-fn preset_from_u8(v: u8) -> ThemePreset {
-    match v {
-        1 => ThemePreset::MujiWarm,
-        2 => ThemePreset::MatchaStudio,
-        3 => ThemePreset::MonochromePro,
-        4 => ThemePreset::MistBlue,
-        _ => ThemePreset::ClassicOrange,
-    }
-}
-
-pub(crate) fn set_theme_state(preset: ThemePreset, light: bool, accent_override: Option<[u8; 3]>) {
-    PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
-    LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
-    ACCENT_OVERRIDE.store(encode_accent(accent_override), std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Design tokens for any preset + dark/light pair (used by both the live UI and
-/// the theme preview cards in Settings).
+/// Design tokens for any built-in preset + dark/light pair.
 pub(crate) fn preset_tokens(preset: ThemePreset, light: bool) -> &'static Tokens {
     match (preset, light) {
+        (ThemePreset::TactileBento, false) => &BENTO_DARK,
+        (ThemePreset::TactileBento, true) => &BENTO_LIGHT,
         (ThemePreset::ClassicOrange, false) => &DARK,
         (ThemePreset::ClassicOrange, true) => &LIGHT_TOKENS,
         (ThemePreset::MujiWarm, false) => &MUJI_DARK,
@@ -485,11 +1067,39 @@ pub(crate) fn preset_tokens(preset: ThemePreset, light: bool) -> &'static Tokens
     }
 }
 
+/// Resolves `(dark_tokens, light_tokens)` for a `ThemeSelection`, falling back
+/// to `fallback_preset` if a custom theme ID is not found.
+pub(crate) fn resolve_selection_tokens(
+    selection: &ThemeSelection,
+    custom_themes: &[LoadedCustomTheme],
+    fallback_preset: ThemePreset,
+    accent_override: Option<[u8; 3]>,
+) -> (Tokens, Tokens) {
+    let (dark_base, light_base) = match selection {
+        ThemeSelection::BuiltIn(p) => (*preset_tokens(*p, false), *preset_tokens(*p, true)),
+        ThemeSelection::Custom(id) => custom_themes
+            .iter()
+            .find(|t| t.id == *id)
+            .map(|t| (t.dark, t.light))
+            .unwrap_or_else(|| (*preset_tokens(fallback_preset, false), *preset_tokens(fallback_preset, true))),
+    };
+    (
+        apply_accent(dark_base, accent_override, false),
+        apply_accent(light_base, accent_override, true),
+    )
+}
+
+pub(crate) fn set_theme_state_resolved(dark: Tokens, light_tokens: Tokens, light: bool) {
+    let mut state = crate::lock(&ACTIVE_THEME);
+    state.dark = dark;
+    state.light_tokens = light_tokens;
+    state.light = light;
+}
+
 /// The tokens of the theme on screen.
 pub(crate) fn tokens() -> Tokens {
-    let light = LIGHT.load(std::sync::atomic::Ordering::Relaxed);
-    let base = *preset_tokens(preset_from_u8(PRESET.load(std::sync::atomic::Ordering::Relaxed)), light);
-    apply_accent(base, decode_accent(ACCENT_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed)), light)
+    let state = crate::lock(&ACTIVE_THEME);
+    if state.light { state.light_tokens } else { state.dark }
 }
 
 pub(crate) fn accent() -> Color32 {
@@ -511,15 +1121,47 @@ pub(crate) fn info() -> Color32 {
     tokens().info
 }
 
+/// Outer panel frame for left/right sidebars and center grid: floating rounded
+/// island when `bento_panels` is active, flush panel otherwise.
+pub(crate) fn panel_frame(t: &Tokens, is_center: bool) -> egui::Frame {
+    if t.bento_panels {
+        egui::Frame::none()
+            .fill(t.bg_panel)
+            .stroke(Stroke::new(1.0_f32, t.separator))
+            .rounding(Rounding::same(t.panel_rounding))
+            .inner_margin(egui::Margin::same(if is_center { 8.0 } else { 7.0 }))
+    } else {
+        egui::Frame::none()
+            .fill(if is_center { t.bg_sunken } else { t.bg_panel })
+            .inner_margin(egui::Margin::same(6.0))
+    }
+}
+
+/// Outer canvas container behind Bento island panels.
+pub(crate) fn panel_outer_frame(t: &Tokens, left_pad: f32, right_pad: f32) -> egui::Frame {
+    if t.bento_panels {
+        egui::Frame::none()
+            .fill(t.bg_sunken)
+            .inner_margin(egui::Margin { left: left_pad, right: right_pad, top: 6.0, bottom: 6.0 })
+    } else {
+        egui::Frame::none().fill(t.bg_panel).inner_margin(egui::Margin::same(0.0))
+    }
+}
+
 /// The preview is dark in both themes, like a lightbox: its backdrop stays
 /// dark so it doesn't change how a picture looks, and everything drawn on it
 /// (the top bar, the player controls, the side panel) takes the dark style
 /// and tokens to stay readable. Popups opened from it keep the app's theme.
 pub(crate) fn in_dark_viewer<R>(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let light = LIGHT.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let prev_light = {
+        let mut state = crate::lock(&ACTIVE_THEME);
+        let prev = state.light;
+        state.light = false;
+        prev
+    };
     ui.set_style(ui.ctx().style_of(egui::Theme::Dark));
     let out = f(ui);
-    LIGHT.store(light, std::sync::atomic::Ordering::Relaxed);
+    crate::lock(&ACTIVE_THEME).light = prev_light;
     out
 }
 
@@ -546,19 +1188,27 @@ pub fn set_title_bar_dark(frame: &eframe::Frame, dark: bool) {
     };
 }
 
-/// Fonts once, then both themes' styles for the chosen preset and density.
-/// Called at start and whenever the theme, preset, density, or preview changes.
-pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset, density: UiDensity, accent_override: Option<[u8; 3]>) {
+/// Fonts once, then both themes' styles for the resolved dark/light token pair and density.
+pub fn apply_theme_tokens(ctx: &egui::Context, dark: Tokens, light: Tokens, density: UiDensity) {
     load_fonts(ctx);
-    PRESET.store(preset_to_u8(preset), std::sync::atomic::Ordering::Relaxed);
-    ACCENT_OVERRIDE.store(encode_accent(accent_override), std::sync::atomic::Ordering::Relaxed);
-    for (theme, light, palette) in [(egui::Theme::Dark, false, MOCHA), (egui::Theme::Light, true, LATTE)] {
+    {
+        let mut state = crate::lock(&ACTIVE_THEME);
+        state.dark = dark;
+        state.light_tokens = light;
+    }
+    for (theme, tok, palette) in [(egui::Theme::Dark, dark, MOCHA), (egui::Theme::Light, light, LATTE)] {
         let mut style = (*ctx.style_of(theme)).clone();
         catppuccin_egui::set_style_theme(&mut style, palette);
-        let tok = apply_accent(*preset_tokens(preset, light), accent_override, light);
         brand(&mut style, &tok, density);
         ctx.set_style_of(theme, style);
     }
+}
+
+/// Convenience wrapper for applying a built-in preset directly.
+pub fn apply_theme(ctx: &egui::Context, preset: ThemePreset, density: UiDensity, accent_override: Option<[u8; 3]>) {
+    let dark = apply_accent(*preset_tokens(preset, false), accent_override, false);
+    let light = apply_accent(*preset_tokens(preset, true), accent_override, true);
+    apply_theme_tokens(ctx, dark, light, density);
 }
 
 /// egui's bundled fonts have no CJK glyphs: Windows system fonts are added
@@ -724,6 +1374,10 @@ mod tests {
                 assert_eq!(t.bg_viewer.g(), t.bg_viewer.b(), "{preset:?} viewer backdrop must stay neutral");
             }
         }
+        assert!(preset_tokens(ThemePreset::TactileBento, false).bento_panels);
+        assert_eq!(preset_tokens(ThemePreset::TactileBento, false).sidebar_style, SidebarActiveStyle::SolidPill);
+        assert_eq!(preset_tokens(ThemePreset::MujiWarm, false).card_frame, CardFrameStyle::Elevated);
+
         let ctx = egui::Context::default();
         apply_theme(&ctx, ThemePreset::MujiWarm, UiDensity::Compact, None);
         let compact = ctx.style_of(egui::Theme::Light).spacing.item_spacing;
@@ -739,7 +1393,52 @@ mod tests {
 
         let custom = apply_accent(*preset_tokens(ThemePreset::MonochromePro, true), Some([40, 180, 220]), true);
         assert_eq!(custom.accent, Color32::from_rgb(40, 180, 220));
-        assert_eq!(decode_accent(encode_accent(Some([40, 180, 220]))), Some([40, 180, 220]));
-        assert_eq!(decode_accent(encode_accent(None)), None);
+    }
+
+    #[test]
+    fn custom_json_theme_round_trips_inherits_base_and_rejects_bad_inputs() {
+        let dir = std::env::temp_dir().join(format!("orangelink-themes-{}", crate::model::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let spec = ThemeSpec::from_tokens_pair(
+            "sunset-bento".into(),
+            "Sunset\u{202E} Bento\n".into(),
+            Some("Warm\u{0007} sunset".into()),
+            ThemePreset::TactileBento,
+            *preset_tokens(ThemePreset::TactileBento, false),
+            *preset_tokens(ThemePreset::TactileBento, true),
+        );
+        let path = dir.join("sunset-bento.json");
+        save_theme_spec_atomic(&path, &spec).unwrap();
+        let (themes, warnings) = load_custom_themes_from(&dir);
+        assert!(warnings.is_empty(), "warnings: {warnings:?}");
+        assert_eq!(themes.len(), 1);
+        assert_eq!(themes[0].id, "sunset-bento");
+        assert_eq!(themes[0].name, "Sunset Bento");
+        assert_eq!(themes[0].subtitle, "Warm sunset");
+        assert!(themes[0].dark.bento_panels);
+
+        // Partial JSON inherits from `base` and enforces neutral viewer backdrop.
+        let partial = dir.join("partial.json");
+        std::fs::write(
+            &partial,
+            r##"{"schema_version":1,"id":"my-partial","name":"Partial","base":"MujiWarm","dark":{"accent":"#FF6600"}}"##,
+        )
+        .unwrap();
+        let loaded = load_custom_theme_file(&partial).unwrap();
+        assert_eq!(loaded.dark.accent, Color32::from_rgb(255, 102, 0));
+        assert_eq!(loaded.dark.card_frame, CardFrameStyle::Elevated);
+        assert_eq!(loaded.dark.bg_viewer, gray(16));
+
+        // Invalid hex color and out-of-range rounding return Err rather than panicking.
+        let bad_hex = dir.join("bad-hex.json");
+        std::fs::write(&bad_hex, r#"{"schema_version":1,"name":"Bad","dark":{"accent":"not-a-color"}}"#).unwrap();
+        assert!(load_custom_theme_file(&bad_hex).is_err());
+
+        let bad_round = dir.join("bad-round.json");
+        std::fs::write(&bad_round, r#"{"schema_version":1,"name":"BadR","surface":{"rounding":99.0}}"#).unwrap();
+        assert!(load_custom_theme_file(&bad_round).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

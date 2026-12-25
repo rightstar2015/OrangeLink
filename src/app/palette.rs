@@ -32,6 +32,7 @@ pub struct Sources<'a> {
     /// (label, folder, action), and the items they run on.
     pub extensions: Vec<(String, std::path::PathBuf, String)>,
     pub ext_targets: Vec<String>,
+    pub custom_themes: &'a [crate::ui::LoadedCustomTheme],
 }
 
 const MAX_SHOWN: usize = 40;
@@ -57,6 +58,9 @@ pub fn entries(query: &str, src: &Sources) -> Vec<Entry> {
     ];
     for preset in ThemePreset::ALL {
         all.push(Entry { label: t!("主題：{name}", name = preset.label()), what: tk!("指令"), action: Action::SetThemePreset(preset) });
+    }
+    for ct in src.custom_themes {
+        all.push(Entry { label: t!("主題：{name}", name = ct.name), what: tk!("指令"), action: Action::SetCustomTheme(ct.id.clone()) });
     }
     for density in UiDensity::ALL {
         all.push(Entry { label: t!("介面密度：{density}", density = density.label()), what: tk!("指令"), action: Action::SetUiDensity(density) });
@@ -125,7 +129,7 @@ impl App {
             .map(|(dir, action, label)| (label, dir, action))
             .collect();
         let (close, picked) = self.with_sidebar_stats(|stats| {
-            let src = Sources { folders: &stats.folder_flat, smart, tags: &stats.tag_counts, selected, extensions, ext_targets };
+            let src = Sources { folders: &stats.folder_flat, smart, tags: &stats.tag_counts, selected, extensions, ext_targets, custom_themes: &self.custom_themes };
             let found = entries(&p.query, &src);
             p.pick = p.pick.min(found.len().saturating_sub(1));
             let (up, down, enter, esc) = ctx.input_mut(|i| {
@@ -261,7 +265,7 @@ mod tests {
     }
 
     fn src<'a>(folders: &'a [(String, String, usize)], tags: &'a [(String, usize)], selected: &[&str]) -> Sources<'a> {
-        Sources { folders, smart: vec![("s1".into(), "待處理的直播".into())], tags, selected: selected.iter().map(|s| s.to_string()).collect(), extensions: Vec::new(), ext_targets: Vec::new() }
+        Sources { folders, smart: vec![("s1".into(), "待處理的直播".into())], tags, selected: selected.iter().map(|s| s.to_string()).collect(), extensions: Vec::new(), ext_targets: Vec::new(), custom_themes: &[] }
     }
 
     #[test]

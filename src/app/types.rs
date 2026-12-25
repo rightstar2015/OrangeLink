@@ -272,6 +272,7 @@ pub enum Action {
     /// The shortcuts window (? or F1).
     ShowShortcuts,
     SetThemePreset(ThemePreset),
+    SetCustomTheme(String),
     ToggleDarkLight,
     SetUiDensity(UiDensity),
     SetViewMode(crate::config::ViewMode),

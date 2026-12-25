@@ -3,7 +3,7 @@ mod storage;
 mod types;
 
 pub use auto_rules::{preset_auto_rules, AutoImportRule, AutoRuleMatch};
-pub use storage::load_problem;
+pub use storage::{load_problem, themes_dir};
 pub use types::*;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,10 @@ pub struct Config {
 
     pub theme: ThemeSetting,
     pub theme_preset: ThemePreset,
+    /// Optional custom JSON theme ID (from `%APPDATA%\OrangeLink\themes\*.json`).
+    /// When `Some`, overrides `theme_preset` if that custom theme is loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_theme_id: Option<String>,
     /// Optional custom accent RGB overriding the active theme preset's accent color.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accent_override: Option<[u8; 3]>,
@@ -197,14 +201,17 @@ impl Config {
         let d = Config::default();
         match page {
             SettingsPage::General => {
-                self.theme = d.theme;
-                self.theme_preset = d.theme_preset;
-                self.accent_override = d.accent_override;
-                self.ui_density = d.ui_density;
-                self.ui_scale = d.ui_scale;
                 self.language = d.language;
                 self.scroll_smoothness = d.scroll_smoothness;
                 self.drag_out = d.drag_out;
+            }
+            SettingsPage::Appearance => {
+                self.theme = d.theme;
+                self.theme_preset = d.theme_preset;
+                self.custom_theme_id = d.custom_theme_id;
+                self.accent_override = d.accent_override;
+                self.ui_density = d.ui_density;
+                self.ui_scale = d.ui_scale;
             }
             SettingsPage::ImportDelete => {
                 self.import_mode = d.import_mode;
@@ -290,7 +297,8 @@ impl Default for Config {
             show_card_overlays: true,
             group_by: crate::grouping::GroupBy::None,
             theme: ThemeSetting::Dark,
-            theme_preset: ThemePreset::ClassicOrange,
+            theme_preset: ThemePreset::TactileBento,
+            custom_theme_id: None,
             accent_override: None,
             ui_density: UiDensity::Standard,
             ui_scale: 1.0,
@@ -550,12 +558,19 @@ mod tests {
     #[test]
     fn theme_preset_and_density_default_for_old_configs() {
         let old: Config = serde_json::from_str(r#"{"theme":"Light"}"#).unwrap();
-        assert_eq!(old.theme_preset, ThemePreset::ClassicOrange);
+        assert_eq!(old.theme_preset, ThemePreset::TactileBento);
+        assert_eq!(old.custom_theme_id, None);
         assert_eq!(old.ui_density, UiDensity::Standard);
 
-        let mut c = Config { theme_preset: ThemePreset::MujiWarm, ui_density: UiDensity::Comfortable, ..Default::default() };
-        c.reset_page(SettingsPage::General);
-        assert_eq!(c.theme_preset, ThemePreset::ClassicOrange);
+        let mut c = Config {
+            theme_preset: ThemePreset::MujiWarm,
+            custom_theme_id: Some("my-theme".into()),
+            ui_density: UiDensity::Comfortable,
+            ..Default::default()
+        };
+        c.reset_page(SettingsPage::Appearance);
+        assert_eq!(c.theme_preset, ThemePreset::TactileBento);
+        assert_eq!(c.custom_theme_id, None);
         assert_eq!(c.ui_density, UiDensity::Standard);
         assert!(old.show_card_overlays, "old configs keep thumbnail overlays enabled by default");
         let clean: Config = serde_json::from_str(r#"{"show_card_overlays":false}"#).unwrap();

@@ -266,14 +266,30 @@ impl App {
             }
         }
 
+        let t = tokens();
+        let card_r = t.card_rounding.max(rounding);
         if selected {
-            painter.rect_stroke(img, rounding, Stroke::new(3.0_f32, accent()));
+            let width = match t.card_frame {
+                CardFrameStyle::Crisp => 3.0_f32,
+                CardFrameStyle::Elevated | CardFrameStyle::Borderless | CardFrameStyle::BentoCard => 2.5_f32,
+            };
+            painter.rect_stroke(img, card_r, Stroke::new(width, t.accent));
         } else if hovered {
             painter.rect_stroke(
                 img,
-                rounding,
+                card_r,
                 Stroke::new(1.5_f32, hover_fg.gamma_multiply(0.45)),
             );
+        } else {
+            match t.card_frame {
+                CardFrameStyle::BentoCard => {
+                    painter.rect_stroke(img, card_r, Stroke::new(1.0_f32, t.separator));
+                }
+                CardFrameStyle::Elevated => {
+                    painter.rect_stroke(img, card_r, Stroke::new(1.0_f32, t.separator.gamma_multiply(0.85)));
+                }
+                CardFrameStyle::Crisp | CardFrameStyle::Borderless => {}
+            }
         }
         self.cell_tooltip(ui, resp, it);
     }

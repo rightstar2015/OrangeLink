@@ -1439,7 +1439,7 @@ fn theme_preview_card(ui: &mut Ui, name: &str, subtitle: &str, pt: &Tokens, sele
     }
 
     // Footer: title, subtitle, and 3 palette swatch dots.
-    let title = if selected { format!("✓ {name}") } else { name.to_string() };
+    let title = if selected { format!("✔ {name}") } else { name.to_string() };
     let title_color = if selected { cur.accent } else { cur.text };
     painter.text(
         pos2(rect.min.x + 8.0, preview.max.y + 7.0),

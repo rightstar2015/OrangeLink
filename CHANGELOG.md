@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+## [0.6.0]
+
+### 變更
+- **模組邊界重構（不改變資料格式與操作行為）**：新增 `path_norm` 切斷 `library ↔ importer` 路徑正規化依賴，並將 `config/`、`importer/`、`app/mcp_tools/`（依 Read/Write/Files 權限分層）、`app/actions/`（依領域分派）與 `app/{types,library_session,services,media_math}` 模組化拆分。
+
 ### 新增
 - **NLE 橋接與草稿輸出強化**：支援一鍵安裝 Premiere Pro CEP 面板並啟用 `PlayerDebugMode`、新增剪映／CapCut 原生草稿資料夾（`draft_content.json` 含同步字幕軌）、DaVinci Resolve Python 自動匯入腳本、多選片段批次送軌與 MCP `send_to_nle` 工具。
 - **字體瀏覽器非同步算圖與並排試字**：背景 `FontWorker`（LIFO 可見優先 + LRU 240 張紋理快取）、OpenType `name` 表與 `.ttc` 解析（中英家族名與 PostScript 名）、★ 收藏與最多 6 款 ⚖ 並排試字對照區。

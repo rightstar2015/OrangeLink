@@ -319,12 +319,12 @@ pub fn load(dir: &Path) -> Result<(Manifest, String), String> {
 /// inside it (`..`, links and `\\?\` spellings included).
 pub fn command(dir: &Path, run: &[String], fill: &[(&str, &Path)], visible: bool) -> Result<std::process::Command, String> {
     let make = |p: &std::ffi::OsStr| if visible { crate::process::visible(p) } else { crate::process::hidden(p) };
-    let root = crate::importer::dunce_abs(dir).map_err(|e| t!("找不到擴充資料夾：{e}", e))?;
+    let root = crate::path_norm::dunce_abs(dir).map_err(|e| t!("找不到擴充資料夾：{e}", e))?;
     let program = &run[0];
     let mut cmd = if INTERPRETERS.contains(&program.as_str()) {
         make(program.as_ref())
     } else {
-        let exe = crate::importer::dunce_abs(&root.join(program)).map_err(|_| t!("找不到程式「{program}」", program))?;
+        let exe = crate::path_norm::dunce_abs(&root.join(program)).map_err(|_| t!("找不到程式「{program}」", program))?;
         if !exe.starts_with(&root) || !exe.is_file() {
             return Err(t!("程式「{program}」不在擴充資料夾裡", program));
         }
@@ -471,7 +471,7 @@ pub fn parse_result(bytes: &[u8], duration: Option<f64>) -> Result<Answer, Strin
         if raw_path.trim().is_empty() || !p.is_file() {
             return Err(t!("第 {n} 個輸出檔案不存在：{path}", n = n + 1, path = raw_path));
         }
-        let abs = crate::importer::dunce_abs(&p).map_err(|e| t!("第 {n} 個輸出檔案路徑無效：{e}", n = n + 1, e))?;
+        let abs = crate::path_norm::dunce_abs(&p).map_err(|e| t!("第 {n} 個輸出檔案路徑無效：{e}", n = n + 1, e))?;
         files.push(abs);
     }
     Ok(Answer { clips, files, message: raw.message.as_deref().and_then(|s| clean_text(s, 200)) })

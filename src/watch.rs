@@ -35,11 +35,11 @@ fn lexical_clean(p: &Path) -> PathBuf {
 
 fn norm_lower(p: &Path) -> String {
     let cleaned = lexical_clean(p);
-    let resolved = crate::importer::dunce_abs(&cleaned).unwrap_or_else(|_| {
+    let resolved = crate::path_norm::dunce_abs(&cleaned).unwrap_or_else(|_| {
         // Resolve the parent when the leaf file does not exist yet so 8.3 short
         // path components (e.g. `RUNNER~1` on Windows CI) match the canonical root.
         match (cleaned.parent(), cleaned.file_name()) {
-            (Some(parent), Some(name)) => crate::importer::dunce_abs(parent)
+            (Some(parent), Some(name)) => crate::path_norm::dunce_abs(parent)
                 .map(|abs_parent| abs_parent.join(name))
                 .unwrap_or(cleaned),
             _ => cleaned,
@@ -61,7 +61,7 @@ pub fn path_is_within(child: &Path, root: &Path) -> bool {
 /// Blocks drive roots, OS system directories (via environment variables + standard paths),
 /// user home root, AppData, and any ancestor/descendant overlap with `library_root`.
 pub fn validate_watch_folder(candidate: &Path, library_root: &Path) -> Result<PathBuf, String> {
-    let abs = crate::importer::dunce_abs(candidate).map_err(|_| t!("找不到指定的資料夾").to_string())?;
+    let abs = crate::path_norm::dunce_abs(candidate).map_err(|_| t!("找不到指定的資料夾").to_string())?;
     if !abs.is_dir() {
         return Err(t!("找不到指定的資料夾").to_string());
     }

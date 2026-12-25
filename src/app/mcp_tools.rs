@@ -26,11 +26,11 @@ fn too_broad(p: &std::path::Path, home: Option<&std::path::Path>) -> bool {
 /// `\?\` form, other spellings and links are resolved before the size check
 /// (and the user sees these resolved paths). Paths that don't exist are left out.
 fn resolve_import_paths(asked: Vec<String>, home: Option<&std::path::Path>) -> Result<Vec<std::path::PathBuf>, String> {
-    let paths: Vec<std::path::PathBuf> = asked.iter().filter_map(|p| crate::importer::dunce_abs(std::path::Path::new(p)).ok()).collect();
+    let paths: Vec<std::path::PathBuf> = asked.iter().filter_map(|p| crate::path_norm::dunce_abs(std::path::Path::new(p)).ok()).collect();
     if paths.is_empty() {
         return Err("沒有存在的路徑".into());
     }
-    let home = home.map(|h| crate::importer::dunce_abs(h).unwrap_or_else(|_| h.to_path_buf()));
+    let home = home.map(|h| crate::path_norm::dunce_abs(h).unwrap_or_else(|_| h.to_path_buf()));
     if let Some(p) = paths.iter().find(|p| too_broad(p, home.as_deref())) {
         return Err(format!("{} 範圍太大，不能由 AI 匯入；請指定裡面的資料夾，或請使用者在 OrangeLink 裡匯入", p.display()));
     }
@@ -1522,7 +1522,7 @@ mod tests {
             assert!(e.contains("範圍太大"), "{p}: {e}");
         }
         let ok = resolve_import_paths(vec![format!(r"{h}\Documents\clips\..")], Some(&home)).unwrap();
-        assert_eq!(ok, [crate::importer::dunce_abs(&docs).unwrap()]);
+        assert_eq!(ok, [crate::path_norm::dunce_abs(&docs).unwrap()]);
         assert!(!ok[0].to_string_lossy().contains(".."));
         assert_eq!(resolve_import_paths(vec![format!(r"{h}\nope")], Some(&home)).unwrap_err(), "沒有存在的路徑");
         let _ = std::fs::remove_dir_all(&home);

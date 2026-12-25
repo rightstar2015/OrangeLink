@@ -27,6 +27,7 @@ mod media;
 mod mf_player;
 mod model;
 mod nle;
+mod path_norm;
 mod pdf;
 mod player;
 mod premiere;

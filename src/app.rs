@@ -17,6 +17,7 @@ pub mod jobs;
 mod keys;
 mod lifecycle;
 mod mcp_tools;
+mod media_math;
 mod palette;
 pub mod tools_check;
 mod pdf_view;
@@ -32,6 +33,9 @@ mod watch_folders;
 mod whisper_ui;
 mod ytdlp_ui;
 
+use crate::path_norm::{sanitize_file_name, unique_path};
+use media_math::{lru_victims, split_by_contents};
+pub use media_math::{clip_from_marks, crop_9x16, neighbour_clip};
 use crate::{
     config::{Config, ImportMode, ThemePreset, ThemeSetting, UiDensity},
     imaging::{self, color_distance},
@@ -39,7 +43,7 @@ use crate::{
     library::{Library, LibraryLock, Originals},
     loader::{Kind, Loader},
     media,
-    model::{Clip, Item, MediaKind, SavedFilter, WatchFolder},
+    model::{Item, MediaKind, SavedFilter, WatchFolder},
 };
 use eframe::egui;
 #[cfg(test)]
@@ -228,26 +232,6 @@ struct ViewKey {
     group_by: crate::grouping::GroupBy,
     /// Date groups move at midnight.
     today: chrono::NaiveDate,
-}
-
-/// The least recently used entries to drop to get under `budget` bytes, from
-/// (id, frame last used, bytes). Entries used in the current frame are on screen and
-/// always kept, even past the budget.
-fn lru_victims(mut used: Vec<(String, u64, usize)>, frame: u64, budget: usize) -> Vec<String> {
-    let mut total: usize = used.iter().map(|u| u.2).sum();
-    if total <= budget {
-        return Vec::new();
-    }
-    used.sort_by_key(|u| u.1);
-    let mut out = Vec::new();
-    for (id, last, bytes) in used {
-        if total <= budget || last >= frame {
-            break;
-        }
-        total -= bytes;
-        out.push(id);
-    }
-    out
 }
 
 /// Everything the UI wants to change goes through here, so drawing code can
@@ -846,23 +830,6 @@ type ClipExported = Result<(PathBuf, bool, &'static str, &'static str), String>;
 type SimilarFound = (String, Option<String>, Vec<Vec<String>>);
 /// A library opened on a background thread, with its lock when one could be made.
 type LibOpened = anyhow::Result<(Library, Option<LibraryLock>)>;
-
-/// Splits files that share a partial hash into groups with exactly the same
-/// bytes (two or more each). A file that can't be read matches nothing.
-fn split_by_contents(files: Vec<(String, PathBuf)>, cancel: &AtomicBool) -> Vec<Vec<String>> {
-    let mut classes: Vec<(PathBuf, Vec<String>)> = Vec::new();
-    for (id, path) in files {
-        if cancel.load(Ordering::Relaxed) {
-            return Vec::new();
-        }
-        match classes.iter_mut().find(|(p, _)| crate::imaging::same_contents(p, &path).unwrap_or(false)) {
-            Some((_, ids)) => ids.push(id),
-            None if path.is_file() => classes.push((path, vec![id])),
-            None => {}
-        }
-    }
-    classes.into_iter().map(|(_, ids)| ids).filter(|g| g.len() > 1).collect()
-}
 
 /// Seconds of no edits before the smart folder counts are redone.
 const SMART_COUNT_DELAY: f64 = 0.3;
@@ -2504,69 +2471,10 @@ fn log_ffmpeg_choice(wanted: Option<&std::path::Path>, found: Option<&std::path:
     }
 }
 
-/// Width and left edge in pixels of a full-height 9:16 crop centred at `centre` (0..1 of
-/// the width), kept inside the frame. None for a frame that isn't wider than 9:16.
-pub fn crop_9x16(width: u32, height: u32, centre: f32) -> Option<(u32, u32)> {
-    let w = ((height as f64 * 9.0 / 16.0 / 2.0).round() * 2.0) as u32;
-    if width == 0 || w == 0 || w >= width {
-        return None;
-    }
-    let x = (centre.clamp(0.0, 1.0) as f64 * width as f64 - w as f64 / 2.0).round().clamp(0.0, (width - w) as f64) as u32;
-    Some((w, x))
-}
-
-fn sanitize_file_name(name: &str) -> String {
-    let s: String = name
-        .chars()
-        .map(|c| if "<>:\"/\\|?*".contains(c) || c.is_control() { '_' } else { c })
-        .collect();
-    // Windows drops trailing dots and spaces, so "a ." would become "a ".
-    let s = s.trim().trim_end_matches(['.', ' ']).to_string();
-    if s.is_empty() { "image".into() } else { s }
-}
-
-/// `a.png` -> `a (2).png` -> `a (3).png` ... until the path is free.
-fn unique_path(path: &std::path::Path) -> PathBuf {
-    if !path.exists() {
-        return path.to_path_buf();
-    }
-    let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    (2..)
-        .map(|n| dir.join(format!("{stem} ({n}){ext}")))
-        .find(|p| !p.exists())
-        .unwrap()
-}
-
-/// The clip `dir` (−1 or 1) away in time order: from `current` when it is one
-/// of `clips`, else from the playhead `pos` (a clip starting at the playhead
-/// counts as passed, so 上一個 doesn't stop on the one being played).
-pub fn neighbour_clip(clips: &[Clip], pos: f64, current: Option<&str>, dir: i32) -> Option<usize> {
-    let mut order: Vec<usize> = (0..clips.len()).collect();
-    order.sort_by(|a, b| clips[*a].start.total_cmp(&clips[*b].start));
-    if let Some(at) = current.and_then(|cid| order.iter().position(|n| clips[*n].id == cid)) {
-        let to = at as i64 + dir as i64;
-        return usize::try_from(to).ok().and_then(|to| order.get(to)).copied();
-    }
-    if dir > 0 {
-        order.into_iter().find(|n| clips[*n].start > pos + 0.05)
-    } else {
-        order.into_iter().rev().find(|n| clips[*n].start < pos - 0.5)
-    }
-}
-
-/// The clip the in/out marks make: from the in mark (or the start) to the out mark,
-/// or else to the playhead when it is past the in mark, or else to the end.
-pub fn clip_from_marks(mark: (Option<f64>, Option<f64>), pos: f64, duration: f64) -> (f64, f64) {
-    let start = mark.0.unwrap_or(0.0);
-    let end = mark.1.unwrap_or(if pos > start + 0.05 { pos } else { duration });
-    (start, end)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Clip;
 
     #[test]
     fn up_down_and_brackets_go_through_clips_in_time_order() {

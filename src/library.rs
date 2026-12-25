@@ -686,7 +686,7 @@ impl Library {
     /// would (no `..`, 8.3 names or `\\?\`), so duplicate checks and watch
     /// folders recognise the file.
     pub fn relink(&mut self, id: &str, path: PathBuf) {
-        let path = crate::importer::dunce_abs(&path).unwrap_or(path);
+        let path = crate::path_norm::dunce_abs(&path).unwrap_or(path);
         if let Some(item) = self.items.get_mut(id) {
             item.source = Some(path);
             self.missing.remove(id);
@@ -1037,7 +1037,7 @@ impl Library {
                 known.keys.insert(it.hash.clone());
             }
             if let Some(p) = it.imported_from() {
-                known.keys.insert(crate::importer::source_key(p));
+                known.keys.insert(crate::path_norm::source_key(p));
             }
         }
         if with_ignored {
@@ -1082,7 +1082,7 @@ impl Library {
             }
             if let Some(item) = self.items.remove(id) {
                 if let Some(from) = item.imported_from() {
-                    self.meta.ignored_sources.push(crate::importer::source_key(from));
+                    self.meta.ignored_sources.push(crate::path_norm::source_key(from));
                     self.touch_meta();
                 }
                 if let Some(src) = item.source.as_ref().filter(|s| s.exists()) {
@@ -1620,7 +1620,7 @@ mod tests {
         fs::write(root.join("moved").join("f.png"), "x").unwrap();
         lib.insert_item(item("a"));
         lib.relink("a", root.join("moved").join("sub").join("..").join("f.png"));
-        let want = crate::importer::dunce_abs(&root.join("moved").join("f.png")).unwrap();
+        let want = crate::path_norm::dunce_abs(&root.join("moved").join("f.png")).unwrap();
         assert_eq!(lib.items["a"].source.as_deref(), Some(want.as_path()));
         drop(lib);
         let _ = fs::remove_dir_all(&root);

@@ -1,16 +1,20 @@
+mod dedupe;
+mod pipeline;
+
+pub use crate::path_norm::{path_key, source_key};
+pub(crate) use crate::path_norm::dunce_abs;
+pub use dedupe::Known;
+
 use crate::{
-    imaging::{extract_palette, quick_hash, save_thumbnail, THUMB_SIDE},
-    library::{item_dir, write_json, META_FILE, THUMB_FILE},
-    media::{self, ext_of, is_junk, kind_of},
-    model::{new_id, now_ms, Item, MediaKind},
+    imaging::quick_hash,
+    lock,
+    media::is_junk,
+    model::{now_ms, Item},
 };
-use anyhow::Result;
 use eframe::egui;
 use rayon::prelude::*;
 use std::{
-    collections::{HashMap, HashSet},
-    fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{channel, Receiver},
@@ -27,59 +31,6 @@ pub enum ImportEvent {
     Failed(PathBuf, String),
     Progress { done: usize, total: usize },
     Finished,
-}
-
-/// What is already there, for duplicate detection on import: content hashes and
-/// linked source keys, and for a large file's partial hash the files it was taken
-/// from, since that hash alone doesn't prove two large files are the same.
-#[derive(Clone, Debug, Default)]
-pub struct Known {
-    pub keys: HashSet<String>,
-    pub files: HashMap<String, Vec<PathBuf>>,
-}
-
-impl From<HashSet<String>> for Known {
-    fn from(keys: HashSet<String>) -> Self {
-        Self { keys, files: HashMap::new() }
-    }
-}
-
-impl Known {
-    /// A file with exactly these bytes is known. A partial hash is confirmed by
-    /// comparing contents; with nothing to compare against, the hash is trusted.
-    pub fn has_copy(&self, hash: &str, path: &Path) -> bool {
-        if !self.keys.contains(hash) {
-            return false;
-        }
-        if !crate::imaging::is_partial_hash(hash) {
-            return true;
-        }
-        match self.files.get(hash) {
-            Some(files) if !files.is_empty() => files.iter().any(|f| crate::imaging::same_contents(f, path).unwrap_or(false)),
-            _ => true,
-        }
-    }
-
-    fn add(&mut self, hash: &str, key: &str, path: &Path) {
-        if crate::imaging::is_partial_hash(hash) {
-            self.files.entry(hash.to_string()).or_default().push(path.to_path_buf());
-        }
-        self.keys.insert(hash.to_string());
-        self.keys.insert(key.to_string());
-    }
-
-    /// Undoes `add` for a file that failed to import.
-    fn forget(&mut self, hash: &str, key: &str, path: &Path) {
-        self.keys.remove(key);
-        if let Some(files) = self.files.get_mut(hash) {
-            files.retain(|f| f != path);
-            if !files.is_empty() {
-                return; // another file still has this hash
-            }
-            self.files.remove(hash);
-        }
-        self.keys.remove(hash);
-    }
 }
 
 pub struct ImportOptions {
@@ -186,7 +137,7 @@ pub fn spawn(
             if opts.cancel.load(Ordering::Relaxed) {
                 return;
             }
-            let event = match guarded(|| import_one(&root, path, &opts, &seen, base + i as i64)) {
+            let event = match pipeline::guarded(|| pipeline::import_one(&root, path, &opts, &seen, base + i as i64)) {
                 Ok(Some(item)) => ImportEvent::Imported(item),
                 Ok(None) => ImportEvent::Duplicate(path.clone()),
                 Err(e) => ImportEvent::Failed(path.clone(), e.to_string()),
@@ -202,261 +153,13 @@ pub fn spawn(
     rx
 }
 
-/// An image takes about 4 bytes a pixel once decoded: a 100-megapixel scan is
-/// 400 MB. Images over this many pixels, or files over `BIG_FILE`, are decoded
-/// at most `BIG_AT_ONCE` at a time, so an import of many huge TIFFs or scans
-/// doesn't decode one per core at once and run out of memory. Smaller files
-/// still go one per core.
-const BIG_PIXELS: u64 = 40_000_000;
-const BIG_FILE: u64 = 64 << 20;
-const BIG_AT_ONCE: usize = 2;
-static BIG_IMAGES: Gate = Gate::new(BIG_AT_ONCE);
-
-/// Lets at most `max` holders of a `Pass` through at once; the others wait.
-struct Gate {
-    used: Mutex<usize>,
-    freed: std::sync::Condvar,
-    max: usize,
-}
-
-struct Pass<'a>(&'a Gate);
-
-impl Gate {
-    const fn new(max: usize) -> Self {
-        Self { used: Mutex::new(0), freed: std::sync::Condvar::new(), max }
-    }
-
-    fn enter(&self) -> Pass<'_> {
-        let mut used = lock(&self.used);
-        while *used >= self.max {
-            used = self.freed.wait(used).unwrap_or_else(std::sync::PoisonError::into_inner);
-        }
-        *used += 1;
-        Pass(self)
-    }
-}
-
-impl Drop for Pass<'_> {
-    // Also when the decoder panics: the slot is never lost.
-    fn drop(&mut self) {
-        *lock(&self.0.used) -= 1;
-        self.0.freed.notify_one();
-    }
-}
-
-/// Whether decoding `path` takes enough memory to go through `BIG_IMAGES`.
-/// Reads only the header for the size.
-fn is_big_image(path: &Path, size: u64) -> bool {
-    size > BIG_FILE
-        || image::ImageReader::open(path)
-            .ok()
-            .and_then(|r| r.with_guessed_format().ok())
-            .and_then(|r| r.into_dimensions().ok())
-            .is_some_and(|(w, h)| w as u64 * h as u64 > BIG_PIXELS)
-}
-
-/// Runs `f`, turning a panic (say, a decoder choking on a damaged file) into an error,
-/// so one bad file is reported as failed instead of stopping the whole import.
-fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
-        let why = p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_default();
-        Err(anyhow::anyhow!(t!("處理檔案時發生內部錯誤 {why}", why)))
-    })
-}
-
-use crate::lock;
-
-pub use crate::path_norm::{path_key, source_key};
-pub(crate) use crate::path_norm::dunce_abs;
-
-/// Names the library uses in an item's folder: metadata.json and what is written
-/// beside it (metadata.json.tmp, .broken copies), and the thumbnail.
-fn is_reserved_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    [META_FILE, THUMB_FILE].iter().any(|own| {
-        // The file itself or a temp/backup next to it ("metadata.json.tmp"),
-        // but not another name that merely starts the same ("metadata.jsonl").
-        lower.strip_prefix(own).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    })
-}
-
-fn import_one(
-    root: &Path,
-    path: &Path,
-    opts: &ImportOptions,
-    seen: &Mutex<Known>,
-    added_at: i64,
-) -> Result<Option<Item>> {
-    let abs = dunce_abs(path)?;
-    let key = source_key(&abs);
-    // Cheap path check first, so rescanning a watch folder doesn't re-hash everything.
-    if opts.skip_duplicates && lock(seen).keys.contains(&key) {
-        return Ok(None);
-    }
-    let source = opts.link.then(|| abs.clone());
-    let hash = quick_hash(path)?;
-    let mut added_to_seen = false;
-    if opts.skip_duplicates {
-        // Large files share a partial hash, and comparing their bytes can take
-        // minutes: that happens outside the lock, a few new candidates at a time,
-        // and the file is added under the lock once no candidate is left unchecked.
-        let mut checked = 0;
-        loop {
-            let todo: Vec<PathBuf> = {
-                let mut s = lock(seen);
-                if !s.keys.contains(&hash) {
-                    s.add(&hash, &key, &abs);
-                    break;
-                }
-                if !crate::imaging::is_partial_hash(&hash) {
-                    return Ok(None);
-                }
-                // Known from the library only, without a path to compare: as before, a copy.
-                let files = s.files.get(&hash).map(Vec::as_slice).unwrap_or_default();
-                if files.is_empty() {
-                    return Ok(None);
-                }
-                if files.len() <= checked {
-                    s.add(&hash, &key, &abs);
-                    break;
-                }
-                files[checked..].to_vec()
-            };
-            if todo.iter().any(|f| crate::imaging::same_contents(f, path).unwrap_or(false)) {
-                return Ok(None);
-            }
-            checked += todo.len();
-        }
-        added_to_seen = true;
-    }
-
-    let id = new_id();
-    let dir = item_dir(root, &id);
-    // Guarded here too, so a panic still cleans up the half-made item folder below.
-    let result = guarded(|| -> Result<Item> {
-        fs::create_dir_all(&dir)?;
-        let mut file_name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "file".into());
-        // Never let a copied file collide with metadata.json, _thumbnail.png or the
-        // files made beside them (metadata.json.tmp while saving, .broken when kept).
-        if source.is_none() && is_reserved_name(&file_name) {
-            file_name = format!("item_{file_name}");
-        }
-        let size = fs::metadata(path)?.len();
-        if source.is_none() {
-            fs::copy(path, dir.join(&file_name))?;
-        }
-
-        let kind = kind_of(path);
-        let ext = ext_of(path);
-        let thumb_path = dir.join(THUMB_FILE);
-        let (mut width, mut height, mut duration, mut palette) = (0, 0, None, Vec::new());
-        let (mut fps, mut codec) = (None, None);
-        let mut have_thumb = false;
-        if kind == MediaKind::Image {
-            let _pass = is_big_image(path, size).then(|| BIG_IMAGES.enter());
-            if let Ok(img) = fs::read(path).map_err(anyhow::Error::from).and_then(|b| Ok(image::load_from_memory(&b)?)) {
-                width = img.width();
-                height = img.height();
-                let shown = crate::imaging::representative_gif_frame(path).unwrap_or(img);
-                palette = extract_palette(&shown);
-                have_thumb = save_thumbnail(&shown, &thumb_path).is_ok();
-            } else if ext == "svg" {
-                if let Some((w, h)) = crate::imaging::probe_svg_dimensions(path) {
-                    (width, height) = (w, h);
-                }
-            }
-        } else if ext == "cube" {
-            if let Some((specimen, summary)) = crate::imaging::render_cube_lut_specimen_with_summary(path, THUMB_SIDE, THUMB_SIDE * 2 / 3) {
-                let dyn_img = image::DynamicImage::ImageRgba8(specimen);
-                palette = extract_palette(&dyn_img);
-                have_thumb = save_thumbnail(&dyn_img, &thumb_path).is_ok();
-                codec = Some(summary);
-            }
-        }
-        if !have_thumb && kind != MediaKind::Other {
-            if let Some(ff) = &opts.ffmpeg_dir {
-                let probe = media::probe(ff, path).unwrap_or_default();
-                if width == 0 {
-                    (width, height) = (probe.width, probe.height);
-                }
-                if kind != MediaKind::Image {
-                    duration = probe.duration;
-                    codec = probe.codec;
-                }
-                if kind == MediaKind::Video {
-                    fps = probe.fps;
-                }
-                if media::thumbnail(ff, path, &thumb_path, duration, THUMB_SIDE) {
-                    if let Ok(t) = crate::imaging::decode_file(&thumb_path) {
-                        palette = extract_palette(&t);
-                    }
-                } else if kind == MediaKind::Audio {
-                    media::waveform(ff, path, &thumb_path, THUMB_SIDE);
-                }
-            }
-        }
-
-        let item = Item {
-            id: id.clone(),
-            name: path
-                .file_stem()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| file_name.clone()),
-            ext: ext_of(path),
-            kind,
-            source: source.clone(),
-            duration,
-            file_name,
-            size,
-            width,
-            height,
-            tags: opts.tags.clone(),
-            folders: opts.folder.iter().cloned().collect(),
-            annotation: String::new(),
-            url: String::new(),
-            rating: 0,
-            palette,
-            added_at,
-            modified_at: added_at,
-            deleted: false,
-            hash: hash.clone(),
-            origin: (!opts.link).then(|| abs.clone()),
-            fps,
-            codec,
-            text: match kind {
-                MediaKind::Video | MediaKind::Audio => ["srt", "vtt"].iter().find_map(|e| media::subtitle_search_text(&path.with_extension(e))),
-                _ => media::text_excerpt(path),
-            },
-            use_count: 0,
-            last_used: None,
-            clips: Vec::new(),
-            fields: Default::default(),
-            subtitle: None,
-            chat: None,
-            links: Vec::new(),
-        };
-        write_json(&dir.join(META_FILE), &item)?;
-        Ok(item)
-    });
-
-    match result {
-        Ok(item) => Ok(Some(item)),
-        Err(e) => {
-            let _ = fs::remove_dir_all(&dir);
-            if added_to_seen {
-                lock(seen).forget(&hash, &key, &abs);
-            }
-            Err(e)
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::pipeline::guarded;
+    use crate::model::{new_id, MediaKind};
+    use anyhow::Result;
+    use std::{collections::HashSet, fs};
 
     #[test]
     fn a_panic_becomes_a_failed_file() {
@@ -652,6 +355,8 @@ mod tests {
 #[cfg(test)]
 mod library_tests {
     use super::*;
+    use crate::model::new_id;
+    use std::fs;
     use crate::library::{Library, Originals};
 
     #[test]
@@ -930,6 +635,11 @@ mod library_tests {
 #[cfg(test)]
 mod restore_and_similarity_tests {
     use super::*;
+    use super::dedupe::is_reserved_name;
+    use super::pipeline::import_one;
+    use crate::library::META_FILE;
+    use crate::model::new_id;
+    use std::fs;
     use crate::library::Library;
 
     #[test]
@@ -1133,6 +843,8 @@ mod restore_and_similarity_tests {
 #[cfg(test)]
 mod gate_tests {
     use super::*;
+    use super::pipeline::{is_big_image, Gate, BIG_FILE};
+    use std::fs;
     use std::sync::atomic::AtomicUsize;
 
     /// Never more than `max` inside at once, and a holder that panics frees its place.
